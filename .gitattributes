@@ -1,0 +1,3 @@
+*.txt text
+THIRD_PARTY_NOTICES.txt whitespace=-trailing-space
+licenses/** whitespace=-trailing-space

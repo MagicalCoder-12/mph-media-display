@@ -4930,6 +4930,7 @@ fn paint_slide_canvas(
             egui::TextFormat {
                 font_id: FontId::new(size, family.clone()),
                 color,
+                italics: format.italic,
                 line_height: Some((size * line_height_factor).round()),
                 ..Default::default()
             },
@@ -5009,16 +5010,25 @@ fn paint_slide_canvas(
             Stroke::new(thickness, visible_color),
         );
     }
-    let _ = format.italic;
     transitioning
 }
 
 fn font_family_for(name: &str) -> FontFamily {
-    match name {
-        "Noto Sans Telugu" | "Noto Serif Telugu" | "Ramabhadra" | "Baloo Tammudu 2" => {
-            FontFamily::Name(name.into())
-        }
-        _ => FontFamily::Proportional,
+    if crate::fonts::SYSTEM_FONTS
+        .iter()
+        .any(|(family, _)| *family == name)
+        || matches!(
+            name,
+            "Nirmala UI"
+                | "Noto Sans Telugu"
+                | "Noto Serif Telugu"
+                | "Ramabhadra"
+                | "Baloo Tammudu 2"
+        )
+    {
+        FontFamily::Name(name.into())
+    } else {
+        FontFamily::Proportional
     }
 }
 

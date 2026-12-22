@@ -24,6 +24,19 @@ const TELUGU_FONTS: [(&str, &[u8]); 4] = [
     ),
 ];
 
+pub const SYSTEM_FONTS: [(&str, &str); 10] = [
+    ("Segoe UI", "segoeui.ttf"),
+    ("Arial", "arial.ttf"),
+    ("Calibri", "calibri.ttf"),
+    ("Cambria", "cambria.ttc"),
+    ("Georgia", "georgia.ttf"),
+    ("Verdana", "verdana.ttf"),
+    ("Trebuchet MS", "trebuc.ttf"),
+    ("Times New Roman", "times.ttf"),
+    ("Tahoma", "tahoma.ttf"),
+    ("Century Gothic", "gothic.ttf"),
+];
+
 pub fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     let proportional = fonts
@@ -60,6 +73,31 @@ pub fn install(ctx: &egui::Context) {
     fonts
         .families
         .insert(FontFamily::Proportional, base.clone());
+
+    for (name, file) in SYSTEM_FONTS {
+        let mut names = base.clone();
+        if let Ok(bytes) = std::fs::read(std::path::Path::new("C:/Windows/Fonts").join(file)) {
+            let key = format!("System/{name}");
+            fonts
+                .font_data
+                .insert(key.clone(), Arc::new(FontData::from_owned(bytes)));
+            names.insert(0, key);
+        }
+        names.push("Telugu/Noto Sans Telugu".into());
+        fonts.families.insert(FontFamily::Name(name.into()), names);
+    }
+    let mut nirmala = base.clone();
+    if let Ok(bytes) = std::fs::read("C:/Windows/Fonts/Nirmala.ttc") {
+        fonts.font_data.insert(
+            "System/Nirmala UI".into(),
+            Arc::new(FontData::from_owned(bytes)),
+        );
+        nirmala.insert(0, "System/Nirmala UI".into());
+    }
+    nirmala.push("Telugu/Noto Sans Telugu".into());
+    fonts
+        .families
+        .insert(FontFamily::Name("Nirmala UI".into()), nirmala);
 
     for (name, bytes) in TELUGU_FONTS {
         let key = format!("Telugu/{name}");

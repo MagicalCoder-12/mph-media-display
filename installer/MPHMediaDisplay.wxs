@@ -1,0 +1,55 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="MPH media display" Manufacturer="MPH media display contributors"
+           Version="$(var.ProductVersion)" Scope="perMachine"
+           UpgradeCode="621B8531-CE32-4937-B51C-489E86645F9B">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of MPH media display is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="MPH media display">
+        <Directory Id="LICENSEFOLDER" Name="licenses" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="DesktopFolder" />
+    <ComponentGroup Id="AppComponents">
+      <Component Id="Application" Directory="INSTALLFOLDER" Guid="*">
+        <File Id="AppExe" Source="$(var.SourceRoot)\target\installer-payload\mph-media-display.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="Shortcuts" Directory="INSTALLFOLDER" Guid="*">
+        <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="MPH media display"
+                  Target="[#AppExe]" WorkingDirectory="INSTALLFOLDER" />
+        <Shortcut Id="DesktopShortcut" Directory="DesktopFolder" Name="MPH media display"
+                  Target="[#AppExe]" WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKLM" Key="Software\MPH media display" Name="Shortcuts"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Directory="LICENSEFOLDER" Guid="*">
+        <File Source="$(var.SourceRoot)\LICENSE" KeyPath="yes" />
+      </Component>
+      <Component Directory="LICENSEFOLDER" Guid="*">
+        <File Source="$(var.SourceRoot)\THIRD_PARTY_NOTICES.txt" KeyPath="yes" />
+      </Component>
+      <Component Directory="LICENSEFOLDER" Guid="*">
+        <File Source="$(var.SourceRoot)\licenses\RUST-STDLIB-NOTICES.txt" KeyPath="yes" />
+      </Component>
+      <Component Directory="LICENSEFOLDER" Guid="*">
+        <File Source="$(var.SourceRoot)\assets\fonts\balootammudu2-OFL.txt" KeyPath="yes" />
+      </Component>
+      <Component Directory="LICENSEFOLDER" Guid="*">
+        <File Source="$(var.SourceRoot)\assets\fonts\notosanstelugu-OFL.txt" KeyPath="yes" />
+      </Component>
+      <Component Directory="LICENSEFOLDER" Guid="*">
+        <File Source="$(var.SourceRoot)\assets\fonts\notoseriftelugu-OFL.txt" KeyPath="yes" />
+      </Component>
+      <Component Directory="LICENSEFOLDER" Guid="*">
+        <File Source="$(var.SourceRoot)\assets\fonts\ramabhadra-OFL.txt" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+    <Feature Id="Main" Title="MPH media display" Level="1">
+      <ComponentGroupRef Id="AppComponents" />
+    </Feature>
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+  </Package>
+</Wix>

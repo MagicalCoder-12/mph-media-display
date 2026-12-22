@@ -1,10 +1,16 @@
 # MPH Projector — Rust port
 
-## MPH media display 1.0.0
+## MPH media display 1.0.1
 
 Build the Windows desktop application with `cargo build --release --locked --bin mph-media-display`.
 The executable is written to `target/release/mph-media-display.exe`.
 Release binaries are distributed as GitHub release assets. Build outputs and local credentials are excluded from Git.
+
+For a Windows installer, install the .NET SDK and run `./scripts/build-msi.ps1` from PowerShell. The script builds an x64 MSI in `target/release`. Installation creates Start menu and desktop shortcuts and supports removal through Windows Installed Apps. Administrator permission is required.
+
+The project’s original code is licensed under MIT. Third-party code and fonts retain their own licenses, recorded in `THIRD_PARTY_NOTICES.txt` and `licenses/`. The MPH logo is included for branding and is subject to its owner’s rights. Imported songs and Bible translations retain their respective rights.
+
+To refresh dependency notices after updating dependencies, fetch the Windows target with `cargo fetch --locked --target x86_64-pc-windows-msvc` and run `python scripts/generate-third-party-notices.py`. Review any missing notices before publishing.
 
 After a successful website sync, the local library keeps songs found on the website and one copy of each complete lyric. Before removing local songs, the app saves a `library-before-cleanup-*.json` backup beside the library. Repeated lines within a song are preserved. Image and video imports reject identical file contents, including renamed files.
 
