@@ -1,0 +1,13 @@
+/target/
+/.run-data/
+*.tmp
+*.bak
+*.log
+device.json
+syncconfig.json
+.env
+.env.*
+*.exe
+*.msi
+*.pdb
+*.zip

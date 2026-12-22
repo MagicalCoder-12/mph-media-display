@@ -1,0 +1,32 @@
+[package]
+name = "mph-projector-core"
+version = "1.0.0"
+edition = "2021"
+description = "MPH Songs / ChurchProjector core and desktop shell in Rust"
+license = "MIT"
+
+[lib]
+name = "mph_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mph-core"
+path = "src/bin/mph-core.rs"
+
+[[bin]]
+name = "mph-projector"
+path = "src/bin/mph-projector/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = "0.4"
+uuid = { version = "1", features = ["v4"] }
+unicode-normalization = "0.1"
+unicode-general-category = "1"
+eframe = "0.38"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "gif"] }
+ureq = { version = "3", features = ["json"] }
+zip = "4"
+rusqlite = { version = "0.32", features = ["bundled"] }
+rfd = "0.15"
