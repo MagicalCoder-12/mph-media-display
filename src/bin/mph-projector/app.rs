@@ -224,6 +224,14 @@ pub struct ProjectorApp {
     pair_dialog: Option<PairDialog>,
     conflict_dialog: Option<ConflictDialog>,
 
+    update_rx: Option<mpsc::Receiver<Result<Option<mph_core::update::UpdateInfo>, String>>>,
+    download_rx: Option<mpsc::Receiver<Result<PathBuf, String>>>,
+    available_update: Option<mph_core::update::UpdateInfo>,
+    downloaded_update: Option<PathBuf>,
+    update_dialog_open: bool,
+    update_manual: bool,
+    update_status: String,
+
     video_player: Option<VideoPlayer>,
     video_path: Option<String>,
     video_error: Option<String>,
@@ -345,6 +353,13 @@ impl ProjectorApp {
             sync_status: "Unpaired".into(),
             pair_dialog: None,
             conflict_dialog: None,
+            update_rx: None,
+            download_rx: None,
+            available_update: None,
+            downloaded_update: None,
+            update_dialog_open: false,
+            update_manual: false,
+            update_status: "Updates have not been checked.".into(),
             video_player: None,
             video_path: None,
             video_error: None,
@@ -424,6 +439,9 @@ impl ProjectorApp {
             self.data.songs.len(),
             self.load_elapsed_ms
         );
+        if self.data.sync.auto_check_updates && self.screenshot_path.is_none() {
+            self.start_update_check(false);
+        }
     }
 
     fn rebuild_title_cache(&mut self) {
@@ -720,6 +738,161 @@ impl ProjectorApp {
     // ------------------------------------------------------------------
     // Cloud sync, pairing, and conflict resolution
     // ------------------------------------------------------------------
+
+    fn start_update_check(&mut self, manual: bool) {
+        if manual {
+            self.update_dialog_open = true;
+        }
+        if self.update_rx.is_some() || self.download_rx.is_some() {
+            return;
+        }
+        self.update_manual = manual;
+        self.update_status = "Checking GitHub releases…".into();
+        let (tx, rx) = mpsc::channel();
+        self.update_rx = Some(rx);
+        thread::spawn(move || {
+            let _ = tx.send(mph_core::update::check());
+        });
+    }
+
+    fn poll_updates(&mut self, ctx: &egui::Context) {
+        match self.update_rx.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(result)) => {
+                self.update_rx = None;
+                match result {
+                    Ok(Some(info)) => {
+                        self.update_status = format!("Version {} is available.", info.version);
+                        self.available_update = Some(info);
+                        self.downloaded_update = None;
+                        self.toast(
+                            "Update available",
+                            "Open Help → Updates to review and install it.",
+                            false,
+                        );
+                    }
+                    Ok(None) => {
+                        self.available_update = None;
+                        self.downloaded_update = None;
+                        self.update_status = "You have the latest release.".into();
+                        if self.update_manual {
+                            self.toast("Up to date", &self.update_status.clone(), false);
+                        }
+                    }
+                    Err(error) => {
+                        self.update_status = error.clone();
+                        if self.update_manual {
+                            self.toast("Update check failed", &error, true);
+                        }
+                    }
+                }
+            }
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                self.update_rx = None;
+                self.update_status = "Update check stopped unexpectedly.".into();
+            }
+            _ => {}
+        }
+        match self.download_rx.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(result)) => {
+                self.download_rx = None;
+                match result {
+                    Ok(path) => {
+                        self.downloaded_update = Some(path);
+                        self.update_status =
+                            "Installer downloaded and verified. Ready to install.".into();
+                        self.toast(
+                            "Update ready",
+                            "Open Updates to install the verified MSI.",
+                            false,
+                        );
+                    }
+                    Err(error) => {
+                        self.update_status = error.clone();
+                        self.toast("Download failed", &error, true);
+                    }
+                }
+            }
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                self.download_rx = None;
+                self.update_status = "Update download stopped unexpectedly.".into();
+            }
+            _ => {}
+        }
+        if self.update_rx.is_some() || self.download_rx.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+
+    fn start_update_download(&mut self) {
+        let Some(info) = self.available_update.clone() else {
+            return;
+        };
+        if self.download_rx.is_some() || self.update_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.download_rx = Some(rx);
+        self.update_status = "Downloading and verifying the installer…".into();
+        thread::spawn(move || {
+            let _ = tx.send(mph_core::update::download(&info));
+        });
+    }
+
+    fn install_update(&mut self, ctx: &egui::Context) {
+        if self.dirty
+            || self.projector_on
+            || self.syncing
+            || self.save_sync_rx.is_some()
+            || self.delete_rx.is_some()
+        {
+            self.toast(
+                "Cannot install yet",
+                "Save your changes, close the projector, and wait for cloud operations to finish.",
+                false,
+            );
+            return;
+        }
+        let (Some(path), Some(info)) = (&self.downloaded_update, &self.available_update) else {
+            return;
+        };
+        match mph_core::update::launch_installer(path, info) {
+            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(error) => self.toast("Installer failed", &error, true),
+        }
+    }
+
+    fn show_updates(&mut self, ctx: &egui::Context) {
+        if !self.update_dialog_open {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Updates")
+            .open(&mut open).collapsible(false).resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(380.0);
+                ui.label(format!("Installed version {}", env!("CARGO_PKG_VERSION")));
+                ui.label(&self.update_status);
+                ui.add_space(8.0);
+                if let Some(info) = &self.available_update {
+                    ui.label(format!("Available version {}", info.version));
+                }
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(self.update_rx.is_none() && self.download_rx.is_none(), egui::Button::new("Check again")).clicked() {
+                        self.start_update_check(true);
+                    }
+                    if self.available_update.is_some() && self.downloaded_update.is_none()
+                        && ui.add_enabled(self.download_rx.is_none(), egui::Button::new("Download MSI")).clicked() {
+                        self.start_update_download();
+                    }
+                    if self.downloaded_update.is_some() && ui.button("Install and close").clicked() {
+                        self.install_update(ctx);
+                    }
+                });
+                ui.label(RichText::new("Windows Installer will ask for permission. Reopen the app after installation.").size(11.0).color(theme::TEXT_SECONDARY));
+            });
+        self.update_dialog_open = open;
+    }
 
     fn toast(&mut self, title: &str, message: &str, error: bool) {
         if let Some(existing) = self
@@ -4504,6 +4677,23 @@ impl ProjectorApp {
                             );
                         });
                     ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        let mut auto = self.data.sync.auto_check_updates;
+                        if ui.checkbox(&mut auto, "Automatically check for updates on startup").changed() {
+                            let saved = self.store.load_checked().and_then(|mut data| {
+                                data.sync.auto_check_updates = auto;
+                                self.store.save(&data)
+                            });
+                            match saved {
+                                Ok(()) => self.data.sync.auto_check_updates = auto,
+                                Err(error) => self.toast("Setting not saved", &error.to_string(), true),
+                            }
+                        }
+                        if ui.button("Check for updates").clicked() {
+                            self.start_update_check(true);
+                        }
+                    });
+                    ui.add_space(8.0);
                     ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                         for (heading, body) in HELP_SECTIONS {
                             ui.label(
@@ -4533,6 +4723,7 @@ impl ProjectorApp {
             return;
         }
         let mut dismissed = None;
+        let mut open_updates = false;
         egui::Area::new(egui::Id::unique("application_toasts"))
             .order(egui::Order::Foreground)
             .anchor(Align2::RIGHT_BOTTOM, [-16.0, -36.0])
@@ -4564,12 +4755,21 @@ impl ProjectorApp {
                                     .size(13.0)
                                     .color(theme::TEXT_PRIMARY),
                             );
+                            if matches!(toast.title.as_str(), "Update available" | "Update ready")
+                                && ui.small_button("View updates").clicked()
+                            {
+                                open_updates = true;
+                                dismissed = Some(index);
+                            }
                         });
                     ui.add_space(5.0);
                 }
             });
         if let Some(index) = dismissed {
             self.toasts.remove(index);
+        }
+        if open_updates {
+            self.update_dialog_open = true;
         }
         if let Some(expiry) = self.toasts.iter().map(|toast| toast.expires).min() {
             ctx.request_repaint_after(expiry.saturating_duration_since(now));
@@ -4581,6 +4781,11 @@ impl ProjectorApp {
     // ------------------------------------------------------------------
 
     fn projector_view(&mut self, ui: &mut Ui) {
+        if ui.input(|input| input.key_pressed(egui::Key::F5)) {
+            self.projector_on = false;
+            self.status_message = "Projector: off".into();
+            return;
+        }
         let text = self.current_slide_text();
         let prefs = self.data.background_preferences.clone();
         let format = self.format.clone();
@@ -4742,6 +4947,7 @@ impl eframe::App for ProjectorApp {
         let ctx = ui.ctx().clone();
         self.poll_load(&ctx);
         self.poll_async(&ctx);
+        self.poll_updates(&ctx);
         self.poll_video(&ctx);
         self.handle_shortcuts(&ctx);
 
@@ -4801,6 +5007,7 @@ impl eframe::App for ProjectorApp {
         self.show_workspace(ui);
         self.show_pair_dialog(&ctx);
         self.show_conflict_dialog(&ctx);
+        self.show_updates(&ctx);
         self.show_notice(&ctx);
 
         if self.projector_on && self.screenshot_path.is_none() {

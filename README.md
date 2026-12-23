@@ -1,6 +1,6 @@
 # MPH Projector — Rust port
 
-## MPH media display 1.0.2
+## MPH media display 1.0.3
 
 Build the Windows desktop application with `cargo build --release --locked --bin mph-media-display`.
 The executable is written to `target/release/mph-media-display.exe`.
@@ -9,6 +9,8 @@ Release binaries are distributed as GitHub release assets. Build outputs and loc
 For a Windows installer, install the .NET SDK and run `./scripts/build-msi.ps1` from PowerShell. The script builds an x64 MSI in `target/release`. Installation creates Start menu and desktop shortcuts and supports removal through Windows Installed Apps. Administrator permission is required.
 
 The Projector Beam icon is stored in `assets/app-icon.svg`, `assets/app-icon.png`, and `assets/app-icon.ico`. The Windows executable and MSI both embed the ICO. To regenerate the raster assets, install Pillow and resvg-py and run `python scripts/build-icon.py`.
+
+Help contains **Check for updates** and a setting for automatic checks on startup. Updates are read from the latest stable GitHub release. The app downloads the matching x64 MSI after approval, verifies its GitHub SHA-256 digest, and opens Windows Installer. Save changes and close the projector before installing. Release assets must use the name `mph-media-display-VERSION-x64.msi`.
 
 The project’s original code is licensed under MIT. Third-party code and fonts retain their own licenses, recorded in `THIRD_PARTY_NOTICES.txt` and `licenses/`. The MPH logo is included for branding and is subject to its owner’s rights. Imported songs and Bible translations retain their respective rights.
 

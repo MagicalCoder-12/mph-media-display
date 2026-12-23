@@ -30,12 +30,14 @@ pub struct AppData {
 #[serde(rename_all = "PascalCase", default)]
 pub struct AppSyncPreferences {
     pub use_cloud_sync: bool,
+    pub auto_check_updates: bool,
 }
 
 impl Default for AppSyncPreferences {
     fn default() -> Self {
         Self {
             use_cloud_sync: true,
+            auto_check_updates: true,
         }
     }
 }

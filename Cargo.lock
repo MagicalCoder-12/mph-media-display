@@ -2246,13 +2246,15 @@ dependencies = [
 
 [[package]]
 name = "mph-projector-core"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "chrono",
  "eframe",
  "image",
  "rfd",
+ "ring",
  "rusqlite",
+ "semver",
  "serde",
  "serde_json",
  "unicode-general-category",

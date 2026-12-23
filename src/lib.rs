@@ -12,6 +12,7 @@ pub mod ribbon;
 pub mod slides;
 pub mod store;
 pub mod sync;
+pub mod update;
 
 pub use bible::{
     book_names, chapter_numbers, find_book, parse_agenda_title, parse_reference,

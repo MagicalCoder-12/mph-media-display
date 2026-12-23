@@ -9,8 +9,16 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("inspect") => inspect(args.get(2)),
+        Some("check-updates") => match mph_core::update::check() {
+            Ok(Some(update)) => println!("Update available: {}", update.version),
+            Ok(None) => println!("No newer stable release."),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        },
         _ => {
-            eprintln!("Usage: mph-core inspect [local_data_dir]");
+            eprintln!("Usage: mph-core inspect [local_data_dir] | check-updates");
             std::process::exit(2);
         }
     }

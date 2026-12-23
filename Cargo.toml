@@ -1,6 +1,6 @@
 [package]
 name = "mph-projector-core"
-version = "1.0.2"
+version = "1.0.3"
 edition = "2021"
 description = "MPH Songs / ChurchProjector core and desktop shell in Rust"
 license = "MIT"
@@ -30,3 +30,5 @@ ureq = { version = "3", features = ["json"] }
 zip = "4"
 rusqlite = { version = "0.32", features = ["bundled"] }
 rfd = "0.15"
+semver = "1"
+ring = "0.17"
