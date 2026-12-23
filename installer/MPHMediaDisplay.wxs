@@ -5,6 +5,8 @@
            UpgradeCode="621B8531-CE32-4937-B51C-489E86645F9B">
     <MajorUpgrade DowngradeErrorMessage="A newer version of MPH media display is already installed." />
     <MediaTemplate EmbedCab="yes" />
+    <Icon Id="AppIcon" SourceFile="$(var.SourceRoot)\assets\app-icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="MPH media display">
         <Directory Id="LICENSEFOLDER" Name="licenses" />
@@ -18,9 +20,9 @@
       </Component>
       <Component Id="Shortcuts" Directory="INSTALLFOLDER" Guid="*">
         <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="MPH media display"
-                  Target="[#AppExe]" WorkingDirectory="INSTALLFOLDER" />
+                  Target="[#AppExe]" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" IconIndex="0" />
         <Shortcut Id="DesktopShortcut" Directory="DesktopFolder" Name="MPH media display"
-                  Target="[#AppExe]" WorkingDirectory="INSTALLFOLDER" />
+                  Target="[#AppExe]" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" IconIndex="0" />
         <RegistryValue Root="HKLM" Key="Software\MPH media display" Name="Shortcuts"
                        Type="integer" Value="1" KeyPath="yes" />
       </Component>

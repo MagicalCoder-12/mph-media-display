@@ -36,9 +36,18 @@ fn main() -> eframe::Result {
         }
     }
 
+    let icon = image::load_from_memory(include_bytes!("../../../assets/app-icon.png"))
+        .expect("embedded application icon")
+        .to_rgba8();
+    let icon = eframe::egui::IconData {
+        width: icon.width(),
+        height: icon.height(),
+        rgba: icon.into_raw(),
+    };
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("MPH media display")
+            .with_icon(icon)
             .with_decorations(false)
             .with_resizable(true)
             .with_inner_size(inner_size)
