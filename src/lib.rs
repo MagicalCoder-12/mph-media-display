@@ -12,6 +12,7 @@ pub mod ribbon;
 pub mod slides;
 pub mod store;
 pub mod sync;
+pub mod sync_activity;
 pub mod update;
 
 pub use bible::{

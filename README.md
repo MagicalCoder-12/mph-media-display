@@ -1,6 +1,6 @@
 # MPH Projector — Rust port
 
-## MPH media display 1.0.3
+## MPH media display 1.0.4
 
 Build the Windows desktop application with `cargo build --release --locked --bin mph-media-display`.
 The executable is written to `target/release/mph-media-display.exe`.
@@ -11,6 +11,8 @@ For a Windows installer, install the .NET SDK and run `./scripts/build-msi.ps1` 
 The Projector Beam icon is stored in `assets/app-icon.svg`, `assets/app-icon.png`, and `assets/app-icon.ico`. The Windows executable and MSI both embed the ICO. To regenerate the raster assets, install Pillow and resvg-py and run `python scripts/build-icon.py`.
 
 Help contains **Check for updates** and a setting for automatic checks on startup. Updates are read from the latest stable GitHub release. The app downloads the matching x64 MSI after approval, verifies its GitHub SHA-256 digest, and opens Windows Installer. Save changes and close the projector before installing. Release assets must use the name `mph-media-display-VERSION-x64.msi`.
+
+Manual library sync displays an animated progress overlay. Help > **Sync history** shows the most recent 100 sync results and the number of pending song saves. Saves are queued locally when the website is unavailable or the device is unpaired. Paired devices retry queued saves approximately once a minute while the app is open. Conflicts pause retries and show both versions for review. The queue and history are stored beside the local library in `sync-outbox.json` and `sync-history.json`.
 
 The project’s original code is licensed under MIT. Third-party code and fonts retain their own licenses, recorded in `THIRD_PARTY_NOTICES.txt` and `licenses/`. The MPH logo is included for branding and is subject to its owner’s rights. Imported songs and Bible translations retain their respective rights.
 

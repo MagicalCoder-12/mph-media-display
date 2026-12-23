@@ -200,6 +200,7 @@ pub struct PullStats {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PushStats {
     pub failures: Vec<String>,
+    pub needs_pairing: bool,
     pub pushed: usize,
     pub linked: usize,
     pub updated: usize,
@@ -208,6 +209,7 @@ pub struct PushStats {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncSummary {
     pub failures: Vec<String>,
+    pub needs_pairing: bool,
     pub removed: usize,
     pub pulled: usize,
     pub merged: usize,
@@ -218,16 +220,15 @@ pub struct SyncSummary {
 
 impl SyncSummary {
     pub fn describe(&self) -> String {
+        if self.needs_pairing {
+            return "Please pair this device to sync.".into();
+        }
         let mut parts = Vec::new();
         if self.removed > 0 {
             parts.push(format!("{} removed locally", self.removed));
         }
         if !self.failures.is_empty() {
-            parts.push(format!(
-                "{} failed: {}",
-                self.failures.len(),
-                self.failures.join("; ")
-            ));
+            parts.push(format!("{} failed", self.failures.len()));
         }
         if self.pulled > 0 {
             parts.push(format!("+{} pulled", self.pulled));
@@ -430,6 +431,10 @@ pub fn push_songs(
         api.id = source_id.clone();
         match call(PushRequest::Update(&source_id, &api)) {
             Ok(_) => stats.updated += 1,
+            Err(ApiError::Unauthorized) => {
+                stats.needs_pairing = true;
+                return stats;
+            }
             Err(error) => stats.failures.push(format!("{}: {error}", song.title)),
         }
         let _ = index;
@@ -488,6 +493,10 @@ pub fn push_songs(
                     known_remote.push(created);
                     stats.pushed += 1;
                 }
+            }
+            Err(ApiError::Unauthorized) => {
+                stats.needs_pairing = true;
+                return stats;
             }
             Err(error) => stats
                 .failures
@@ -975,6 +984,7 @@ impl SongApiClient {
         );
         Ok(SyncSummary {
             removed,
+            needs_pairing: pushed.needs_pairing,
             failures: pushed.failures,
             pulled: pulled.pulled,
             merged: pulled.merged,
@@ -991,4 +1001,38 @@ fn error_message(text: &str) -> String {
         .and_then(|body| body.error)
         .filter(|message| !message.trim().is_empty())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod pairing_tests {
+    use super::*;
+
+    #[test]
+    fn expired_pairing_stops_remaining_pushes() {
+        let mut songs = vec![Song::new("First", "One"), Song::new("Second", "Two")];
+        let mut calls = 0;
+        let stats = push_songs(&mut songs, &[], None, &mut |_| {
+            calls += 1;
+            Err(ApiError::Unauthorized)
+        });
+        assert_eq!(calls, 1);
+        assert!(stats.needs_pairing);
+        assert_eq!(
+            SyncSummary {
+                needs_pairing: true,
+                ..Default::default()
+            }
+            .describe(),
+            "Please pair this device to sync."
+        );
+    }
+
+    #[test]
+    fn summary_keeps_error_details_out_of_notifications() {
+        let summary = SyncSummary {
+            failures: vec!["First: error".into(), "Second: error".into()],
+            ..Default::default()
+        };
+        assert_eq!(summary.describe(), "Synced (2 failed)");
+    }
 }

@@ -131,12 +131,15 @@ struct LoadResult {
 struct SyncDone {
     original: Vec<Song>,
     songs: Vec<Song>,
+    queue_results: Vec<(Song, Result<ApiSong, ApiError>)>,
     result: Result<SyncSummary, ApiError>,
 }
 
 struct SaveSyncMessage {
     song_id: String,
-    result: Result<Option<String>, ApiError>,
+    sent_song: Song,
+    result: Result<ApiSong, ApiError>,
+    background_retry: bool,
 }
 
 struct Toast {
@@ -223,6 +226,12 @@ pub struct ProjectorApp {
     sync_status: String,
     pair_dialog: Option<PairDialog>,
     conflict_dialog: Option<ConflictDialog>,
+    outbox: Vec<mph_core::sync_activity::PendingSong>,
+    outbox_ready: bool,
+    sync_history: Vec<mph_core::sync_activity::HistoryEntry>,
+    history_open: bool,
+    last_queue_retry: Instant,
+    queue_retry_paused: bool,
 
     update_rx: Option<mpsc::Receiver<Result<Option<mph_core::update::UpdateInfo>, String>>>,
     download_rx: Option<mpsc::Receiver<Result<PathBuf, String>>>,
@@ -353,6 +362,12 @@ impl ProjectorApp {
             sync_status: "Unpaired".into(),
             pair_dialog: None,
             conflict_dialog: None,
+            outbox: Vec::new(),
+            outbox_ready: false,
+            sync_history: Vec::new(),
+            history_open: false,
+            last_queue_retry: Instant::now(),
+            queue_retry_paused: false,
             update_rx: None,
             download_rx: None,
             available_update: None,
@@ -414,6 +429,17 @@ impl ProjectorApp {
             data.backgrounds = result.discovered_backgrounds;
         }
         self.data = data;
+        match mph_core::sync_activity::load_queue(&self.store.paths.local_data_dir) {
+            Ok(queue) => {
+                self.outbox = queue;
+                self.outbox_ready = true;
+            }
+            Err(error) => self.notice = Some(("Offline queue unavailable".into(), error)),
+        }
+        match mph_core::sync_activity::load_history(&self.store.paths.local_data_dir) {
+            Ok(history) => self.sync_history = history,
+            Err(error) => self.notice = Some(("Sync history unavailable".into(), error)),
+        }
         self.load_elapsed_ms = result.elapsed_ms;
         self.rebuild_title_cache();
         self.apply_filter();
@@ -650,6 +676,10 @@ impl ProjectorApp {
             .and_then(|_| self.store.save_agenda(&self.data.agenda))
         {
             self.notice = Some(("Local save failed".into(), error.to_string()));
+        } else if !self.data.songs.iter().any(|s| s.id == song.id) {
+            let mut queue = self.outbox.clone();
+            queue.retain(|p| p.song.id != song.id);
+            self.persist_outbox(queue);
         }
     }
 
@@ -942,42 +972,111 @@ impl ProjectorApp {
         };
     }
 
+    fn persist_outbox(&mut self, queue: Vec<mph_core::sync_activity::PendingSong>) -> bool {
+        if !self.outbox_ready {
+            self.notice = Some((
+                "Offline queue unavailable".into(),
+                "Restore the queue file before syncing.".into(),
+            ));
+            return false;
+        }
+        match mph_core::sync_activity::save_queue(&self.store.paths.local_data_dir, &queue) {
+            Ok(()) => {
+                self.outbox = queue;
+                true
+            }
+            Err(error) => {
+                self.notice = Some(("Queue save failed".into(), error));
+                false
+            }
+        }
+    }
+
+    fn acknowledge_song(&mut self, sent: &Song, remote: &ApiSong) {
+        let song_id = sent.id.as_str();
+        if remote.id.is_empty() {
+            return;
+        }
+        if let Some(song) = self.data.songs.iter_mut().find(|s| s.id == song_id) {
+            song.source_id = Some(remote.id.clone());
+            if !remote.updated_at.is_empty() {
+                song.updated_at = remote.updated_at.clone();
+            }
+            if self.editing.id == song_id && !self.dirty {
+                self.editing = song.clone();
+            }
+        }
+        if let Err(error) = self.store.save(&self.data) {
+            self.notice = Some(("Local save failed".into(), error.to_string()));
+            return;
+        }
+        let mut queue = self.outbox.clone();
+        queue.retain(|p| p.song.id != song_id || p.song != *sent);
+        if let Some(pending) = queue.iter_mut().find(|p| p.song.id == song_id) {
+            pending.song.source_id = Some(remote.id.clone());
+            pending.expected_updated_at = Some(remote.updated_at.clone());
+        }
+        self.persist_outbox(queue);
+    }
+
+    fn record_sync_activity(&mut self, operation: &str, success: bool, detail: &str) {
+        let entry = mph_core::sync_activity::HistoryEntry {
+            at: now_iso(),
+            operation: operation.into(),
+            success,
+            detail: detail.into(),
+        };
+        match mph_core::sync_activity::record_history(&self.store.paths.local_data_dir, entry) {
+            Ok(()) => {
+                if let Ok(history) =
+                    mph_core::sync_activity::load_history(&self.store.paths.local_data_dir)
+                {
+                    self.sync_history = history;
+                }
+            }
+            Err(error) => self.notice = Some(("Sync history could not be saved".into(), error)),
+        }
+    }
+
     fn push_saved_song(&mut self, song: Song, original_updated_at: String) {
-        if self.screenshot_path.is_some()
-            || self.syncing
-            || self.save_sync_rx.is_some()
-            || self.delete_rx.is_some()
-        {
+        if self.screenshot_path.is_some() {
+            return;
+        }
+        let mut queue = self.outbox.clone();
+        mph_core::sync_activity::enqueue(&mut queue, song.clone(), original_updated_at);
+        if !self.persist_outbox(queue) {
+            return;
+        }
+        self.queue_retry_paused = false;
+        if self.syncing || self.save_sync_rx.is_some() || self.delete_rx.is_some() {
             return;
         }
         let config = self.store.load_sync_config();
         let device_file = self.store.paths.device_file();
         let device = load_device_auth(&device_file, &config.base_url);
         if !device.is_paired() {
+            self.status_message = "Saved locally · queued until paired".into();
             return;
         }
         let (tx, rx) = mpsc::channel();
         let song_id = song.id.clone();
+        let pending = self
+            .outbox
+            .iter()
+            .find(|p| p.song.id == song_id)
+            .unwrap()
+            .clone();
+        let sent_song = pending.song.clone();
         let base_url = config.base_url.clone();
         thread::spawn(move || {
             let mut client = SongApiClient::new(&base_url, &device_file);
-            let result = match song.source_id.clone() {
-                Some(source_id) => {
-                    let mut api = to_api_song(&song, None);
-                    api.id = source_id.clone();
-                    api.expected_updated_at = if original_updated_at.trim().is_empty() {
-                        None
-                    } else {
-                        Some(original_updated_at)
-                    };
-                    client.update_song(&source_id, &api).map(|_| None)
-                }
-                None => {
-                    let api = to_api_song(&song, None);
-                    client.create_song(&api).map(|created| Some(created.id))
-                }
-            };
-            let _ = tx.send(SaveSyncMessage { song_id, result });
+            let result = mph_core::sync_activity::send_pending(&mut client, &pending);
+            let _ = tx.send(SaveSyncMessage {
+                song_id,
+                sent_song,
+                result,
+                background_retry: false,
+            });
         });
         self.save_sync_rx = Some(rx);
         self.status_message = format!("Saved {} · syncing", display_title(&self.editing.title));
@@ -987,11 +1086,29 @@ impl ProjectorApp {
         if self.cloud_operation_busy() || self.screenshot_path.is_some() {
             return;
         }
+        if !self.outbox_ready {
+            self.notice = Some((
+                "Sync blocked".into(),
+                "Restore the offline queue before syncing.".into(),
+            ));
+            return;
+        }
+        self.queue_retry_paused = false;
         let config = self.store.load_sync_config();
         let device_file = self.store.paths.device_file();
+        if !load_device_auth(&device_file, &config.base_url).is_paired() {
+            self.status_message = "Pair this device to sync.".into();
+            self.toast(
+                "Pairing required",
+                "Please pair this device to sync.",
+                false,
+            );
+            return;
+        }
         let base_url = config.base_url.clone();
         self.commit_editing();
         let songs = self.data.songs.clone();
+        let queued = self.outbox.clone();
         let (tx, rx) = mpsc::channel();
         self.sync_rx = Some(rx);
         self.syncing = true;
@@ -1005,11 +1122,80 @@ impl ProjectorApp {
             let mut client = SongApiClient::new(&base_url, &device_file);
             let mut temp = AppData::default();
             temp.songs = songs.clone();
-            let result = client.sync_library(&mut temp, None);
+            let mut queue_results = Vec::new();
+            let mut failure = None;
+            for pending in queued {
+                let result = mph_core::sync_activity::send_pending(&mut client, &pending);
+                if let Ok(remote) = &result {
+                    if let Some(song) = temp.songs.iter_mut().find(|s| s.id == pending.song.id) {
+                        song.source_id = Some(remote.id.clone());
+                        if !remote.updated_at.is_empty() {
+                            song.updated_at = remote.updated_at.clone();
+                        }
+                    }
+                } else if let Err(error) = &result {
+                    failure = Some(error.clone());
+                }
+                queue_results.push((pending.song, result));
+                if failure.is_some() {
+                    break;
+                }
+            }
+            // Never prune the library while a queued save is unresolved.
+            let result = match failure {
+                Some(error) => Err(error),
+                None => client.sync_library(&mut temp, None),
+            };
             let _ = tx.send(SyncDone {
                 original: songs,
                 songs: temp.songs,
+                queue_results,
                 result,
+            });
+        });
+    }
+
+    fn poll_queue_retry(&mut self, ctx: &egui::Context) {
+        if self.outbox.is_empty()
+            || !self.outbox_ready
+            || self.queue_retry_paused
+            || self.screenshot_path.is_some()
+        {
+            return;
+        }
+        let interval = Duration::from_secs(60);
+        if self.last_queue_retry.elapsed() < interval {
+            ctx.request_repaint_after(interval.saturating_sub(self.last_queue_retry.elapsed()));
+            return;
+        }
+        if self.syncing
+            || self.save_sync_rx.is_some()
+            || self.delete_rx.is_some()
+            || self.conflict_dialog.is_some()
+        {
+            ctx.request_repaint_after(Duration::from_secs(2));
+            return;
+        }
+        self.last_queue_retry = Instant::now();
+        let config = self.store.load_sync_config();
+        let device_file = self.store.paths.device_file();
+        if !load_device_auth(&device_file, &config.base_url).is_paired() {
+            ctx.request_repaint_after(interval);
+            return;
+        }
+        let pending = self.outbox[0].clone();
+        let sent_song = pending.song.clone();
+        let song_id = sent_song.id.clone();
+        let (tx, rx) = mpsc::channel();
+        self.save_sync_rx = Some(rx);
+        thread::spawn(move || {
+            let mut client = SongApiClient::new(&config.base_url, &device_file);
+            let result = mph_core::sync_activity::send_pending(&mut client, &pending);
+            let _ = tx.send(SaveSyncMessage {
+                song_id,
+                sent_song,
+                result,
+                background_retry: true,
             });
         });
     }
@@ -1078,6 +1264,43 @@ impl ProjectorApp {
                 self.sync_rx = None;
                 self.syncing = false;
                 self.refresh_sync_status();
+                for (sent_song, result) in done.queue_results {
+                    if let Ok(remote) = result {
+                        self.acknowledge_song(&sent_song, &remote);
+                    } else {
+                        self.handle_save_sync(SaveSyncMessage {
+                            song_id: sent_song.id.clone(),
+                            sent_song,
+                            result,
+                            background_retry: false,
+                        });
+                    }
+                }
+                match &done.result {
+                    Ok(summary) => {
+                        let complete = summary.failures.is_empty() && !summary.needs_pairing;
+                        let detail = if summary.failures.is_empty() {
+                            summary.describe()
+                        } else {
+                            format!("{}\n{}", summary.describe(), summary.failures.join("\n"))
+                        };
+                        self.record_sync_activity("Library sync", complete, &detail);
+                        self.toast(
+                            if summary.needs_pairing {
+                                "Pairing required"
+                            } else if complete {
+                                "Sync complete"
+                            } else {
+                                "Sync finished with errors"
+                            },
+                            &summary.describe(),
+                            !complete && !summary.needs_pairing,
+                        );
+                    }
+                    Err(error) => {
+                        self.record_sync_activity("Library sync", false, &error.to_string())
+                    }
+                }
                 match done.result {
                     Ok(summary) => {
                         let removed_ids: std::collections::HashSet<_> = done
@@ -1179,8 +1402,18 @@ impl ProjectorApp {
                             format!("{} · {}", self.sync_status, summary.describe());
                     }
                     Err(error) => {
-                        self.status_message = "Sync failed".into();
-                        self.notice = Some(("Cloud sync".into(), error.to_string()));
+                        if matches!(error, ApiError::Unauthorized) {
+                            self.queue_retry_paused = true;
+                            self.status_message = "Pair this device to sync.".into();
+                            self.toast(
+                                "Pairing required",
+                                "Please pair this device to sync.",
+                                false,
+                            );
+                        } else {
+                            self.status_message = "Sync failed".into();
+                            self.notice = Some(("Cloud sync".into(), error.to_string()));
+                        }
                     }
                 }
             }
@@ -1241,27 +1474,21 @@ impl ProjectorApp {
 
     fn handle_save_sync(&mut self, message: SaveSyncMessage) {
         match message.result {
-            Ok(new_source_id) => {
-                if let Some(source_id) = new_source_id {
-                    if let Some(song) = self
-                        .data
-                        .songs
-                        .iter_mut()
-                        .find(|song| song.id == message.song_id)
-                    {
-                        if song.source_id.is_none() {
-                            song.source_id = Some(source_id.clone());
-                            let _ = self.store.save(&self.data);
-                        }
-                    }
-                    if self.editing.id == message.song_id && self.editing.source_id.is_none() {
-                        self.editing.source_id = Some(source_id);
-                    }
+            Ok(remote) => {
+                self.acknowledge_song(&message.sent_song, &remote);
+                self.queue_retry_paused = false;
+                if message.background_retry {
+                    self.last_queue_retry = Instant::now()
+                        .checked_sub(Duration::from_secs(60))
+                        .unwrap_or_else(Instant::now);
                 }
+                self.record_sync_activity("Song save", true, &remote.title);
                 self.status_message =
                     format!("Saved {} · synced", display_title(&self.editing.title));
             }
             Err(ApiError::Conflict { error, server_song }) => {
+                self.queue_retry_paused = true;
+                self.record_sync_activity("Song save", false, "Conflict requires review.");
                 if let Some(song) = self
                     .data
                     .songs
@@ -1281,6 +1508,8 @@ impl ProjectorApp {
                 }
             }
             Err(ApiError::Duplicate { title, .. }) => {
+                self.queue_retry_paused = true;
+                self.record_sync_activity("Song save", false, &format!("Duplicate: {title}"));
                 self.status_message = format!("Saved locally · duplicate blocked: {title}");
                 self.notice = Some((
                     "Duplicate blocked by the server".into(),
@@ -1289,9 +1518,31 @@ impl ProjectorApp {
                     ),
                 ));
             }
+            Err(ApiError::Unauthorized) => {
+                self.queue_retry_paused = true;
+                self.status_message = "Saved locally · pairing required".into();
+                self.record_sync_activity("Song save", false, "Pairing required.");
+                if !self.syncing {
+                    self.toast(
+                        "Pairing required",
+                        "Please pair this device to sync.",
+                        false,
+                    );
+                }
+            }
             Err(error) => {
                 self.status_message = format!("Saved locally · {error}");
-                self.notice = Some(("Website sync failed".into(), error.to_string()));
+                if !matches!(error, ApiError::Network(_)) {
+                    self.queue_retry_paused = true;
+                }
+                self.record_sync_activity("Song save", false, &error.to_string());
+                if !message.background_retry {
+                    self.toast(
+                        "Saved offline",
+                        "The song is queued for retry when the connection is available.",
+                        false,
+                    );
+                }
             }
         }
     }
@@ -1440,7 +1691,7 @@ impl ProjectorApp {
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.set_max_width(480.0);
+                ui.set_width((ctx.content_rect().width() - 60.0).clamp(300.0, 820.0));
                 ui.label(
                     RichText::new(format!(
                         "\"{}\" was edited on the website more recently.",
@@ -1457,6 +1708,57 @@ impl ProjectorApp {
                         .size(12.0)
                         .color(theme::TEXT_SECONDARY),
                 );
+                ui.add_space(8.0);
+                ui.columns(2, |columns| {
+                    let web = dialog.server_song.as_ref();
+                    for (index, column) in columns.iter_mut().enumerate() {
+                        let (heading, name, lyrics, other) = if index == 0 {
+                            (
+                                "Local version",
+                                dialog.api.title.as_str(),
+                                Some(dialog.api.lyrics.as_str()),
+                                web.map(|s| s.lyrics.as_str()),
+                            )
+                        } else {
+                            (
+                                "Web version",
+                                web.map_or("", |s| s.title.as_str()),
+                                web.map(|s| s.lyrics.as_str()),
+                                Some(dialog.api.lyrics.as_str()),
+                            )
+                        };
+                        column.label(
+                            RichText::new(heading)
+                                .font(theme::bold(13.0))
+                                .color(theme::TEXT_PRIMARY),
+                        );
+                        column.label(name);
+                        ScrollArea::vertical()
+                            .id_salt(("conflict_lyrics", index))
+                            .max_height(300.0)
+                            .show(column, |ui| {
+                                if let Some(lyrics) = lyrics {
+                                    let other_lines: std::collections::HashSet<_> =
+                                        other.unwrap_or("").lines().collect();
+                                    for line in lyrics.lines() {
+                                        let color =
+                                            if !line.is_empty() && !other_lines.contains(line) {
+                                                theme::ACCENT_DARK
+                                            } else {
+                                                theme::TEXT_PRIMARY
+                                            };
+                                        ui.label(
+                                            RichText::new(if line.is_empty() { " " } else { line })
+                                                .color(color),
+                                        );
+                                    }
+                                } else {
+                                    ui.label("Web copy unavailable.");
+                                }
+                            });
+                    }
+                });
+                ui.separator();
                 ui.add_space(10.0);
                 ui.horizontal_wrapped(|ui| {
                     if ribbon_ui::compact_button_styled(
@@ -1504,6 +1806,10 @@ impl ProjectorApp {
                     let device_file = self.store.paths.device_file();
                     let base_url = config.base_url.clone();
                     let song_id = dialog.song_id.clone();
+                    let dialog_song = self.data.songs.iter().find(|s| s.id == song_id).cloned();
+                    let Some(dialog_song) = dialog_song else {
+                        return;
+                    };
                     let source_id = dialog.api.id.clone();
                     let mut api = dialog.api.clone();
                     api.expected_updated_at = None;
@@ -1512,8 +1818,13 @@ impl ProjectorApp {
                     self.status_message = "Overwriting web version...".into();
                     thread::spawn(move || {
                         let mut client = SongApiClient::new(&base_url, &device_file);
-                        let result = client.update_song(&source_id, &api).map(|_| None);
-                        let _ = tx.send(SaveSyncMessage { song_id, result });
+                        let result = client.update_song(&source_id, &api);
+                        let _ = tx.send(SaveSyncMessage {
+                            song_id,
+                            sent_song: dialog_song,
+                            result,
+                            background_retry: false,
+                        });
                     });
                 }
             }
@@ -1533,6 +1844,7 @@ impl ProjectorApp {
             }
             Some(_) => {
                 self.conflict_dialog = None;
+                self.queue_retry_paused = true;
                 self.status_message = "Conflict · merge by hand and save again".into();
             }
             None => {}
@@ -1559,9 +1871,93 @@ impl ProjectorApp {
             }
             if let Err(error) = self.store.save(&self.data) {
                 self.notice = Some(("Save failed".into(), error.to_string()));
+            } else {
+                let mut queue = self.outbox.clone();
+                queue.retain(|p| p.song.id != song_id);
+                self.persist_outbox(queue);
+                self.queue_retry_paused = false;
+                self.record_sync_activity("Conflict resolved", true, "Loaded the web version.");
             }
             self.apply_filter();
         }
+    }
+
+    fn show_sync_history(&mut self, ctx: &egui::Context) {
+        if !self.history_open {
+            return;
+        }
+        let mut open = true;
+        let mut retry = false;
+        egui::Window::new("Sync history")
+            .open(&mut open)
+            .default_width(520.0)
+            .show(ctx, |ui| {
+                ui.label(format!("{} song(s) waiting to sync", self.outbox.len()));
+                if ui
+                    .add_enabled(!self.outbox.is_empty(), egui::Button::new("Sync now"))
+                    .clicked()
+                {
+                    retry = true;
+                }
+                ui.separator();
+                ScrollArea::vertical().max_height(350.0).show(ui, |ui| {
+                    if self.sync_history.is_empty() {
+                        ui.label("No sync activity yet.");
+                    }
+                    for entry in self.sync_history.iter().rev() {
+                        let status = if entry.success { "Success" } else { "Failed" };
+                        ui.label(
+                            RichText::new(format!("{status} · {} · {}", entry.operation, entry.at))
+                                .strong(),
+                        );
+                        ui.label(&entry.detail);
+                        ui.separator();
+                    }
+                });
+            });
+        self.history_open = open;
+        if retry {
+            self.start_sync();
+        }
+    }
+
+    fn show_sync_overlay(&self, ctx: &egui::Context) {
+        if !self.syncing {
+            return;
+        }
+        egui::Modal::new(egui::Id::unique("sync_progress"))
+            .backdrop_color(Color32::from_black_alpha(120))
+            .frame(
+                Frame::new()
+                    .fill(theme::SURFACE)
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(20),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(300.0);
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(24.0));
+                    ui.label(
+                        RichText::new("Syncing song library")
+                            .font(theme::bold(16.0))
+                            .color(theme::TEXT_PRIMARY),
+                    );
+                });
+                ui.label("Connecting to the website and updating songs…");
+                ui.add_space(8.0);
+                let (rect, _) = ui.allocate_exact_size(vec2(300.0, 6.0), Sense::hover());
+                ui.painter().rect_filled(rect, 3.0, theme::ACCENT_LIGHT);
+                let phase = ctx.input(|i| i.time) % 1.5 / 1.5;
+                let x = rect.left() + (rect.width() + 75.0) * phase as f32 - 75.0;
+                let bar = egui::Rect::from_min_max(
+                    pos2(x.max(rect.left()), rect.top()),
+                    pos2((x + 75.0).min(rect.right()), rect.bottom()),
+                );
+                if bar.is_positive() {
+                    ui.painter().rect_filled(bar, 3.0, theme::ACCENT_DARK);
+                }
+            });
+        ctx.request_repaint_after(Duration::from_millis(16));
     }
 
     // ------------------------------------------------------------------
@@ -4692,6 +5088,9 @@ impl ProjectorApp {
                         if ui.button("Check for updates").clicked() {
                             self.start_update_check(true);
                         }
+                        if ui.button("Sync history").clicked() {
+                            self.history_open = true;
+                        }
                     });
                     ui.add_space(8.0);
                     ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -4847,6 +5246,12 @@ impl ProjectorApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.syncing {
+            if ctx.input(|i| i.key_pressed(egui::Key::F5)) {
+                self.toggle_projector();
+            }
+            return;
+        }
         let (save, new) = ctx.input(|input| {
             (
                 input.modifiers.ctrl && input.key_pressed(egui::Key::S),
@@ -4947,6 +5352,7 @@ impl eframe::App for ProjectorApp {
         let ctx = ui.ctx().clone();
         self.poll_load(&ctx);
         self.poll_async(&ctx);
+        self.poll_queue_retry(&ctx);
         self.poll_updates(&ctx);
         self.poll_video(&ctx);
         self.handle_shortcuts(&ctx);
@@ -5006,9 +5412,11 @@ impl eframe::App for ProjectorApp {
             .show(ui, |ui| self.show_status(ui));
         self.show_workspace(ui);
         self.show_pair_dialog(&ctx);
+        self.show_sync_history(&ctx);
         self.show_conflict_dialog(&ctx);
         self.show_updates(&ctx);
         self.show_notice(&ctx);
+        self.show_sync_overlay(&ctx);
 
         if self.projector_on && self.screenshot_path.is_none() {
             let mut builder = egui::ViewportBuilder::default()
