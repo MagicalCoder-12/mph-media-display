@@ -1,6 +1,6 @@
 [package]
 name = "mph-projector-core"
-version = "1.0.5"
+version = "1.0.6"
 edition = "2021"
 description = "MPH Songs / ChurchProjector core and desktop shell in Rust"
 license = "MIT"

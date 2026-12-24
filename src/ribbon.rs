@@ -33,7 +33,7 @@ impl RibbonTab {
 /// Widths of the groups on each tab. The values fit a 1280 px window on one
 /// row; wider groups wrap to a second row and the bar grows with them.
 pub const TEXT_GROUP_WIDTHS: &[f32] = &[128.0, 148.0, 276.0, 148.0, 202.0, 156.0, 148.0];
-pub const BACKGROUND_GROUP_WIDTHS: &[f32] = &[168.0, 228.0, 248.0, 294.0, 386.0];
+pub const BACKGROUND_GROUP_WIDTHS: &[f32] = &[168.0, 228.0, 248.0, 294.0, 448.0];
 pub const HELP_GROUP_WIDTHS: &[f32] = &[330.0, 310.0, 230.0, 190.0, 190.0];
 
 pub const GROUP_HEIGHT: f32 = 104.0;

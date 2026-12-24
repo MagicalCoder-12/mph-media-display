@@ -1,6 +1,6 @@
 # MPH Projector — Rust port
 
-## MPH media display 1.0.5
+## MPH media display 1.0.6
 
 Build the Windows desktop application with `cargo build --release --locked --bin mph-media-display`.
 The executable is written to `target/release/mph-media-display.exe`.
