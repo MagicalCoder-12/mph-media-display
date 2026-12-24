@@ -232,6 +232,8 @@ pub struct ProjectorApp {
     history_open: bool,
     last_queue_retry: Instant,
     queue_retry_paused: bool,
+    aspect_ratio_dialog_open: bool,
+    aspect_ratio_input: String,
 
     update_rx: Option<mpsc::Receiver<Result<Option<mph_core::update::UpdateInfo>, String>>>,
     download_rx: Option<mpsc::Receiver<Result<PathBuf, String>>>,
@@ -368,6 +370,8 @@ impl ProjectorApp {
             history_open: false,
             last_queue_retry: Instant::now(),
             queue_retry_paused: false,
+            aspect_ratio_dialog_open: false,
+            aspect_ratio_input: String::new(),
             update_rx: None,
             download_rx: None,
             available_update: None,
@@ -4030,12 +4034,95 @@ impl ProjectorApp {
                     width,
                     28.0,
                 ) {
-                    self.data.background_preferences.aspect_ratio = ratio.to_string();
-                    self.dirty = true;
-                    self.transition_started = Instant::now();
+                    self.apply_aspect_ratio(ratio.to_string());
                 }
             }
+            let is_custom = !ASPECT_RATIOS
+                .iter()
+                .any(|ratio| current.eq_ignore_ascii_case(ratio));
+            if ribbon_ui::text_toggle(
+                ui,
+                "Custom",
+                "Set a custom width:height ratio",
+                is_custom,
+                58.0,
+                28.0,
+            ) {
+                self.aspect_ratio_input = if is_custom { current } else { "5:4".into() };
+                self.aspect_ratio_dialog_open = true;
+            }
         });
+    }
+
+    fn apply_aspect_ratio(&mut self, ratio: String) -> bool {
+        if parse_aspect_ratio(&ratio).is_none() && !ratio.eq_ignore_ascii_case("Current") {
+            self.notice = Some((
+                "Invalid aspect ratio".into(),
+                "Enter a positive width and height, for example 5:4.".into(),
+            ));
+            return false;
+        }
+        let previous = self.data.background_preferences.aspect_ratio.clone();
+        self.data.background_preferences.aspect_ratio = ratio;
+        match self.store.save(&self.data) {
+            Ok(()) => {
+                self.dirty = true;
+                self.transition_started = Instant::now();
+                true
+            }
+            Err(error) => {
+                self.data.background_preferences.aspect_ratio = previous;
+                self.notice = Some(("Aspect ratio not saved".into(), error.to_string()));
+                false
+            }
+        }
+    }
+
+    fn show_aspect_ratio_dialog(&mut self, ctx: &egui::Context) {
+        if !self.aspect_ratio_dialog_open {
+            return;
+        }
+        let mut open = true;
+        let mut apply = false;
+        let mut cancel = false;
+        egui::Window::new("Custom aspect ratio")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label("Enter the screen width and height, separated by a colon.");
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut self.aspect_ratio_input)
+                        .hint_text("Example: 5:4")
+                        .desired_width(180.0),
+                );
+                let valid = parse_aspect_ratio(self.aspect_ratio_input.trim()).is_some();
+                if !valid && !self.aspect_ratio_input.is_empty() {
+                    ui.label(
+                        RichText::new("Use two positive numbers, such as 5:4.")
+                            .size(11.0)
+                            .color(theme::WARNING),
+                    );
+                }
+                if response.lost_focus()
+                    && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                    && valid
+                {
+                    apply = true;
+                }
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(valid, egui::Button::new("Apply")).clicked() {
+                        apply = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        self.aspect_ratio_dialog_open = open && !cancel;
+        if apply && self.apply_aspect_ratio(self.aspect_ratio_input.trim().to_string()) {
+            self.aspect_ratio_dialog_open = false;
+        }
     }
 
     fn help_group_start(&mut self, ui: &mut Ui) {
@@ -5198,9 +5285,17 @@ impl ProjectorApp {
                 let size = ui.available_size();
                 let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                 let painter = ui.painter_at(rect);
+                let fitted = fit_aspect(
+                    IRect::new(0, 0, rect.width() as i32, rect.height() as i32),
+                    &prefs.aspect_ratio,
+                );
+                let canvas = Rect::from_min_size(
+                    rect.min + vec2(fitted.x as f32, fitted.y as f32),
+                    vec2(fitted.width as f32, fitted.height as f32),
+                );
                 if paint_slide_canvas(
                     &painter,
-                    rect,
+                    canvas,
                     &text,
                     &format,
                     &prefs,
@@ -5415,6 +5510,7 @@ impl eframe::App for ProjectorApp {
         self.show_sync_history(&ctx);
         self.show_conflict_dialog(&ctx);
         self.show_updates(&ctx);
+        self.show_aspect_ratio_dialog(&ctx);
         self.show_notice(&ctx);
         self.show_sync_overlay(&ctx);
 
@@ -6023,7 +6119,7 @@ const HELP_SECTIONS: &[(&str, &str)] = &[
     ),
     (
         "BACKGROUND RIBBON",
-        "Pick a solid colour, import or delete images and videos, adjust brightness, and set the aspect ratio. Images and videos play in the preview and projector window. Video playback uses ffmpeg: set MPH_FFMPEG to its path if ffmpeg is not on PATH. Use Pause, Restart, and Loop to control the video.",
+        "Pick a solid colour, import or delete images and videos, and choose a preset or custom width:height ratio. The live preview and projector use the same fitted screen area. Images and videos play in both. Video playback uses ffmpeg: set MPH_FFMPEG to its path if ffmpeg is not on PATH. Use Pause, Restart, and Loop to control the video.",
     ),
     (
         "SERVICE AGENDA",

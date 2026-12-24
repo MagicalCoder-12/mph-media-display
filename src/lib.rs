@@ -27,8 +27,8 @@ pub use identity::{
 pub use model::*;
 pub use render::{
     base_font_size, brightness_overlay, cover, diamond_path, fit_aspect, fit_font_size,
-    parse_transition, reveal_rectangle, text_area, FRect, IRect, OverlayColor, SlideTransitionKind,
-    SlideTransitionSpec, StageMode, TextArea, TRANSITION_CHOICES,
+    parse_aspect_ratio, parse_transition, reveal_rectangle, text_area, FRect, IRect, OverlayColor,
+    SlideTransitionKind, SlideTransitionSpec, StageMode, TextArea, TRANSITION_CHOICES,
 };
 pub use ribbon::{
     group_widths, has_separator, layout_ribbon_groups, RibbonGroupPlacement, RibbonRowLayout,

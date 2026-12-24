@@ -159,18 +159,7 @@ pub fn fit_aspect(container: IRect, ratio: &str) -> IRect {
     if ratio.eq_ignore_ascii_case("Current") {
         return container;
     }
-    let target = ratio
-        .split_once(':')
-        .and_then(|(w, h)| {
-            let w: f64 = w.trim().parse().ok()?;
-            let h: f64 = h.trim().parse().ok()?;
-            if w > 0.0 && h > 0.0 {
-                Some(w / h)
-            } else {
-                None
-            }
-        })
-        .unwrap_or(16.0 / 9.0);
+    let target = parse_aspect_ratio(ratio).unwrap_or(16.0 / 9.0);
     let mut width = container.width as f64;
     let mut height = (width / target).round();
     if height > container.height as f64 {
@@ -184,6 +173,18 @@ pub fn fit_aspect(container: IRect, ratio: &str) -> IRect {
         y: container.y + (container.height - height) / 2,
         width,
         height,
+    }
+}
+
+/// Parse a positive finite width:height aspect ratio.
+pub fn parse_aspect_ratio(ratio: &str) -> Option<f64> {
+    let (width, height) = ratio.split_once(':')?;
+    let width: f64 = width.trim().parse().ok()?;
+    let height: f64 = height.trim().parse().ok()?;
+    if width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0 {
+        Some(width / height)
+    } else {
+        None
     }
 }
 
