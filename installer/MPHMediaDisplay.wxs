@@ -18,6 +18,9 @@
       <Component Id="Application" Directory="INSTALLFOLDER" Guid="*">
         <File Id="AppExe" Source="$(var.SourceRoot)\target\installer-payload\mph-media-display.exe" KeyPath="yes" />
       </Component>
+      <Component Id="BundledFfmpeg" Directory="INSTALLFOLDER" Guid="*">
+        <File Id="FfmpegExe" Source="$(var.SourceRoot)\vendor\ffmpeg\ffmpeg.exe" KeyPath="yes" />
+      </Component>
       <Component Id="Shortcuts" Directory="INSTALLFOLDER" Guid="*">
         <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="MPH media display"
                   Target="[#AppExe]" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" IconIndex="0" />
@@ -28,6 +31,9 @@
       </Component>
       <Component Directory="LICENSEFOLDER" Guid="*">
         <File Source="$(var.SourceRoot)\LICENSE" KeyPath="yes" />
+      </Component>
+      <Component Directory="LICENSEFOLDER" Guid="*">
+        <File Source="$(var.SourceRoot)\vendor\ffmpeg\LICENSE.txt" KeyPath="yes" />
       </Component>
       <Component Directory="LICENSEFOLDER" Guid="*">
         <File Source="$(var.SourceRoot)\THIRD_PARTY_NOTICES.txt" KeyPath="yes" />

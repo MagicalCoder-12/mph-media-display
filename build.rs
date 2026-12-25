@@ -1,5 +1,8 @@
 //! Embed the multi-resolution Windows icon without requiring a resource compiler.
-use std::{env, fs, path::PathBuf};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
 
 fn word(out: &mut Vec<u8>, value: u16) {
     out.extend(value.to_le_bytes());
@@ -31,8 +34,63 @@ fn resource(out: &mut Vec<u8>, kind: u16, id: u16, data: &[u8], flags: u16) {
     }
 }
 
+/// Fetch the pinned FFmpeg binary if it is not present locally.
+fn ensure_bundled_ffmpeg(source: &Path) -> bool {
+    if source.is_file() {
+        return true;
+    }
+    let script = PathBuf::from("scripts/fetch-ffmpeg.ps1");
+    if !script.is_file() {
+        return false;
+    }
+    let status = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&script)
+        .status();
+    matches!(status, Ok(status) if status.success()) && source.is_file()
+}
+
+/// Copy the bundled ffmpeg.exe next to the built executable so `cargo run`,
+/// `cargo build` and `cargo test` all use the same binary as the installed app.
+fn copy_bundled_ffmpeg() {
+    let source = PathBuf::from("vendor/ffmpeg/ffmpeg.exe");
+    println!("cargo:rerun-if-changed=vendor/ffmpeg/ffmpeg.exe");
+    if !ensure_bundled_ffmpeg(&source) {
+        println!("cargo:warning=bundled ffmpeg.exe is missing; run scripts/fetch-ffmpeg.ps1");
+        return;
+    }
+    let Ok(out_dir) = env::var("OUT_DIR") else {
+        return;
+    };
+    // OUT_DIR is target/<profile>/build/<crate>/<hash>/out
+    let Some(profile_dir) = Path::new(&out_dir).ancestors().nth(4) else {
+        return;
+    };
+    let destination = profile_dir.join("ffmpeg.exe");
+    let needs_copy = match (fs::metadata(&source), fs::metadata(&destination)) {
+        (Ok(src), Ok(dst)) => {
+            src.len() != dst.len()
+                || src
+                    .modified()
+                    .ok()
+                    .zip(dst.modified().ok())
+                    .is_some_and(|(src_time, dst_time)| src_time > dst_time)
+        }
+        _ => true,
+    };
+    if needs_copy && fs::copy(&source, &destination).is_err() {
+        println!(
+            "cargo:warning=bundled ffmpeg.exe could not be copied to {}",
+            destination.display()
+        );
+    }
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=assets/app-icon.ico");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        copy_bundled_ffmpeg();
+    }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
         || env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc")
     {

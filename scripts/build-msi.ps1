@@ -1,8 +1,10 @@
-param([string]$Version = "1.0.6")
+param([string]$Version = "1.0.7")
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Push-Location $root
 try {
+    & (Join-Path $PSScriptRoot "fetch-ffmpeg.ps1")
+    if ($LASTEXITCODE -ne 0) { throw "FFmpeg download failed." }
     cargo build --release --locked --bin mph-media-display-package
     if ($LASTEXITCODE -ne 0) { throw "Rust build failed." }
     $payload = Join-Path $root "target\installer-payload"

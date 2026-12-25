@@ -3,6 +3,7 @@
 //! as an egui texture in both the preview and the projector.
 
 use std::io::Read;
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -86,18 +87,15 @@ impl Drop for VideoPlayer {
     }
 }
 
-fn ffmpeg_program() -> String {
-    std::env::var("MPH_FFMPEG")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| "ffmpeg".to_string())
+fn ffmpeg_program() -> Result<PathBuf, String> {
+    crate::ffmpeg::bundled_ffmpeg()
 }
 
 fn spawn_decoder(
     path: &str,
     loop_video: bool,
 ) -> Result<(Child, mpsc::Receiver<Arc<Vec<u8>>>), String> {
-    let mut command = Command::new(ffmpeg_program());
+    let mut command = Command::new(ffmpeg_program()?);
     command.arg("-v").arg("error").arg("-nostdin");
     if loop_video {
         command.arg("-stream_loop").arg("-1");
@@ -123,9 +121,9 @@ fn spawn_decoder(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut child = command.spawn().map_err(|error| {
-        format!("Video playback needs ffmpeg (set MPH_FFMPEG to its path): {error}")
-    })?;
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("Could not start the bundled ffmpeg: {error}"))?;
     let mut stdout = child
         .stdout
         .take()
@@ -273,20 +271,11 @@ mod tests {
 
     #[test]
     fn plays_frames_from_generated_video() {
-        if Command::new(ffmpeg_program())
-            .arg("-version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_err()
-        {
-            eprintln!("ffmpeg is not available; skipping video playback test");
-            return;
-        }
+        let ffmpeg = ffmpeg_program().expect("bundled ffmpeg should be available");
         let dir = std::env::temp_dir().join(format!("mph_video_test_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("sample.mp4");
-        let status = Command::new(ffmpeg_program())
+        let status = Command::new(ffmpeg)
             .args([
                 "-v",
                 "error",

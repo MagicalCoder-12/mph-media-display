@@ -1,6 +1,6 @@
 # MPH Projector — Rust port
 
-## MPH media display 1.0.6
+## MPH media display 1.0.7
 
 Build the Windows desktop application with `cargo build --release --locked --bin mph-media-display`.
 The executable is written to `target/release/mph-media-display.exe`.
@@ -33,7 +33,7 @@ Native egui/eframe window with a rebuilt Word-style ribbon:
 - Custom vector icons, toggle states, hover/press feedback, accent underline and group captions
 - Text ribbon: clipboard, max lines, AutoFit, font family/size, bold/italic/underline/shadow, colour, alignment, spacing, colour presets, animation and duration
 - Background ribbon: colour presets, image/video import/delete, video Pause/Restart/Loop controls, brightness and aspect ratio
-- Video backgrounds play in the preview and projector through ffmpeg. Install ffmpeg on PATH, or set `MPH_FFMPEG` to its full path
+- Video backgrounds play in the preview and projector through the bundled `ffmpeg.exe` (FFmpeg 6.1.1 essentials, GPLv3), shipped beside the app in the installer. No system FFmpeg installation or `MPH_FFMPEG` setting is needed; the app never uses FFmpeg from PATH. The binary is fetched during the build by `scripts/fetch-ffmpeg.ps1` (SHA-256 verified) and is not committed to Git.
 - Song library with search, sort, title/lyrics editing and Save, plus write-through sync for paired computers and a conflict dialog
 - Custom title bar: app name, stage keys F2-F5 and the window buttons in one row (drag it to move the window, double-click to maximize)
 - Service agenda in the Song library panel: add song, update, remove, move up/down, load an item, save/import `.mphagenda` or JSON

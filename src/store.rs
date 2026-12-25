@@ -467,6 +467,7 @@ impl LocalDataStore {
             kind: kind.to_string(),
             file_path: destination.to_string_lossy().to_string(),
             added_at: now_iso(),
+            ..BackgroundAsset::default()
         })
     }
 
@@ -501,6 +502,7 @@ impl LocalDataStore {
                     kind: kind.to_string(),
                     file_path: path.to_string_lossy().to_string(),
                     added_at: now_iso(),
+                    ..BackgroundAsset::default()
                 });
             }
         }

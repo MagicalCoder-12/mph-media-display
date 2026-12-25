@@ -1,4 +1,5 @@
 mod app;
+mod ffmpeg;
 mod fonts;
 mod icons;
 mod ribbon_ui;

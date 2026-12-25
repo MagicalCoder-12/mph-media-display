@@ -50,6 +50,9 @@ pub struct BackgroundAsset {
     pub kind: String,
     pub file_path: String,
     pub added_at: String,
+    pub scale: f32,
+    pub offset_x: f32,
+    pub offset_y: f32,
 }
 
 impl Default for BackgroundAsset {
@@ -60,6 +63,9 @@ impl Default for BackgroundAsset {
             kind: "Image".into(),
             file_path: String::new(),
             added_at: now_iso(),
+            scale: 1.0,
+            offset_x: 0.0,
+            offset_y: 0.0,
         }
     }
 }

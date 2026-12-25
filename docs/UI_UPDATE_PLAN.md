@@ -19,12 +19,12 @@
 ## Background media gallery
 
 - Replace the Image and Video dropdowns in the Background ribbon with separate thumbnail grids matching the reference. Show two rows where space permits, with scrolling for additional media and a clear selection outline.
-- Decode image thumbnails at small sizes and cache them by file path and modification time. Generate a representative video frame using FFmpeg in background work, cache it, and show a video placeholder when decoding fails or FFmpeg is unavailable.
+- Decode image thumbnails at small sizes and cache them by file path and modification time. Generate a representative video frame using the bundled FFmpeg in background work, cache it, and show a video placeholder when decoding fails.
 - Select a tile to apply the background immediately. Retain Clear, Import, Delete and video playback controls. Show filenames in tooltips and provide keyboard selection and accessible labels.
 - Handle empty folders, missing files, imports, deletes and window resizing. Avoid starting video playback for every thumbnail.
 
 ## Verification
 
 - Test size limits and stepping, agenda visibility and persistence, and gallery selection and cache invalidation.
-- Check the ribbon at narrow and wide window sizes, with mixed media and missing FFmpeg. Verify that preview and projector show the selected background.
+- Check the ribbon at narrow and wide window sizes, with mixed media and the bundled FFmpeg. Verify that preview and projector show the selected background.
 - Run formatting, tests and a Windows release build, then inspect the UI interactively.

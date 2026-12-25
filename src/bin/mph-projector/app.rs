@@ -164,6 +164,23 @@ struct ConflictDialog {
     error: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum MediaDragKind {
+    Move,
+    Resize,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct MediaDragState {
+    kind: MediaDragKind,
+    start_pointer: egui::Pos2,
+    start_scale: f32,
+    start_offset_x: f32,
+    start_offset_y: f32,
+    /// Image rectangle at the moment the drag began (for corner-anchored resize).
+    start_rect: egui::Rect,
+}
+
 pub struct StartupOptions {
     pub data_dir: Option<PathBuf>,
     pub screenshot_path: Option<PathBuf>,
@@ -200,6 +217,9 @@ pub struct ProjectorApp {
     header_logo: Option<TextureHandle>,
     background_texture: Option<TextureHandle>,
     loaded_background_id: Option<String>,
+    image_search: String,
+    video_search: String,
+    media_drag: Option<MediaDragState>,
 
     bible_index: usize,
     bible_reference: String,
@@ -341,6 +361,9 @@ impl ProjectorApp {
             header_logo,
             background_texture: None,
             loaded_background_id: None,
+            image_search: String::new(),
+            video_search: String::new(),
+            media_drag: None,
             bible_index: 0,
             bible_reference: "John 3:16".into(),
             bible_matches: Vec::new(),
@@ -3283,7 +3306,7 @@ impl ProjectorApp {
 
         let widths = group_widths(self.active_tab);
         let group_height = if self.active_tab == RibbonTab::Background {
-            116.0
+            154.0
         } else {
             GROUP_HEIGHT
         };
@@ -3764,13 +3787,42 @@ impl ProjectorApp {
 
     fn background_group_media(&mut self, ui: &mut Ui, video: bool) {
         let kind = if video { "Video" } else { "Image" };
+        let query = if video {
+            self.video_search.trim().to_lowercase()
+        } else {
+            self.image_search.trim().to_lowercase()
+        };
         let assets: Vec<BackgroundAsset> = self
             .data
             .backgrounds
             .iter()
-            .filter(|asset| asset.kind.eq_ignore_ascii_case(kind))
+            .filter(|asset| {
+                asset.kind.eq_ignore_ascii_case(kind)
+                    && (query.is_empty()
+                        || asset.name.to_lowercase().contains(&query)
+                        || asset.file_path.to_lowercase().contains(&query))
+            })
             .cloned()
             .collect();
+        let search_width = (ui.available_width() - 38.0).max(64.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = vec2(3.0, 0.0);
+            let search = if video {
+                &mut self.video_search
+            } else {
+                &mut self.image_search
+            };
+            ui.add(
+                egui::TextEdit::singleline(search)
+                    .hint_text(format!("Search {}s", kind.to_lowercase()))
+                    .desired_width(search_width),
+            );
+            ui.label(
+                RichText::new(assets.len().to_string())
+                    .size(10.0)
+                    .color(theme::TEXT_TERTIARY),
+            );
+        });
         let selected_id = self
             .data
             .background_preferences
@@ -3785,30 +3837,41 @@ impl ProjectorApp {
             } else {
                 "image_gallery"
             })
-            .max_height(40.0)
-            .min_scrolled_height(40.0)
+            .max_height(42.0)
+            .min_scrolled_height(42.0)
+            .content_margin(egui::Margin::ZERO)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
                 if assets.is_empty() {
-                    ui.label(RichText::new(format!("No {} files", kind.to_lowercase())).size(11.0));
+                    let empty = if query.is_empty() {
+                        format!("No {} files", kind.to_lowercase())
+                    } else {
+                        format!("No matching {}s", kind.to_lowercase())
+                    };
+                    ui.label(RichText::new(empty).size(11.0));
                 }
                 for row in assets.chunks(columns) {
-                    ui.horizontal(|ui| {
-                        for asset in row {
-                            let selected = selected_id.as_ref() == Some(&asset.id);
-                            if media_tile(
-                                ui,
-                                &mut self.thumbnails,
-                                asset,
-                                video,
-                                selected,
-                                vec2(32.0, 18.0),
-                            ) {
-                                chosen = Some(asset.id.clone());
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), 18.0),
+                        Layout::left_to_right(Align::Min),
+                        |ui| {
+                            ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
+                            for asset in row {
+                                let selected = selected_id.as_ref() == Some(&asset.id);
+                                if media_tile(
+                                    ui,
+                                    &mut self.thumbnails,
+                                    asset,
+                                    video,
+                                    selected,
+                                    vec2(32.0, 18.0),
+                                ) {
+                                    chosen = Some(asset.id.clone());
+                                }
                             }
-                        }
-                    });
+                        },
+                    );
                 }
             });
         self.thumbnails.poll(ui.ctx());
@@ -3822,12 +3885,26 @@ impl ProjectorApp {
                 ui.menu_button("▾", |ui| {
                     ui.set_width(290.0);
                     ui.label(RichText::new(format!("All {}s", kind)).strong());
+                    if self
+                        .data
+                        .background_preferences
+                        .selected_background_id
+                        .is_some()
+                        && ui.button("Reset position and size").clicked()
+                    {
+                        self.reset_selected_media_transform();
+                        ui.close();
+                    }
                     ScrollArea::vertical()
                         .id_salt("all_media")
                         .max_height(280.0)
                         .show(ui, |ui| {
                             if assets.is_empty() {
-                                ui.label("No media files");
+                                ui.label(if query.is_empty() {
+                                    "No media files"
+                                } else {
+                                    "No matching media"
+                                });
                             }
                             for row in assets.chunks(4) {
                                 ui.horizontal(|ui| {
@@ -3956,15 +4033,6 @@ impl ProjectorApp {
                         player.set_loop(loop_video);
                     }
                 }
-            });
-        } else {
-            ui.horizontal(|ui| {
-                let noun = if assets.len() == 1 { "image" } else { "images" };
-                ui.label(
-                    RichText::new(format!("{} {noun}", assets.len()))
-                        .size(10.5)
-                        .color(theme::TEXT_TERTIARY),
-                );
             });
         }
     }
@@ -5046,6 +5114,7 @@ impl ProjectorApp {
             );
             let slide_text = self.current_slide_text();
             let painter = ui.painter_at(backdrop);
+            let media_transform = self.selected_media_transform();
             let transitioning = paint_slide_canvas(
                 &painter,
                 canvas_rect,
@@ -5055,8 +5124,10 @@ impl ProjectorApp {
                 self.stage_mode,
                 self.background_texture.as_ref(),
                 self.header_logo.as_ref(),
+                media_transform,
                 self.transition_started,
             );
+            self.interact_with_preview_media(ui, canvas_rect, backdrop);
             if transitioning {
                 ui.ctx().request_repaint_after(Duration::from_millis(16));
             }
@@ -5124,6 +5195,197 @@ impl ProjectorApp {
                 });
             });
         });
+    }
+
+    fn selected_media_transform(&self) -> (f32, f32, f32) {
+        self.data
+            .background_preferences
+            .selected_background_id
+            .as_deref()
+            .and_then(|id| self.data.backgrounds.iter().find(|asset| asset.id == id))
+            .map(|asset| (asset.scale, asset.offset_x, asset.offset_y))
+            .unwrap_or((1.0, 0.0, 0.0))
+    }
+
+    fn interact_with_preview_media(&mut self, ui: &mut Ui, canvas: Rect, view: Rect) {
+        if self.background_texture.is_none()
+            || matches!(self.stage_mode, StageMode::Black | StageMode::Logo)
+        {
+            self.media_drag = None;
+            return;
+        }
+        let Some(texture) = self.background_texture.as_ref() else {
+            return;
+        };
+        let transform = self.selected_media_transform();
+        let image_rect = transformed_media_rect(canvas, texture.resolution_vec2(), transform);
+        let visible_rect = image_rect.intersect(view);
+        if !visible_rect.is_positive() {
+            if self.media_drag.take().is_some() {
+                self.persist_selected_media_transform();
+            }
+            return;
+        }
+        let mut dragging = false;
+
+        let move_response = ui
+            .interact(
+                visible_rect,
+                ui.make_persistent_id("preview_media_move"),
+                Sense::drag(),
+            )
+            .on_hover_text("Drag to move the selected image or video");
+        if move_response.drag_started() {
+            if let Some(pointer) = move_response.interact_pointer_pos() {
+                self.media_drag = Some(MediaDragState {
+                    kind: MediaDragKind::Move,
+                    start_pointer: pointer,
+                    start_scale: transform.0,
+                    start_offset_x: transform.1,
+                    start_offset_y: transform.2,
+                    start_rect: image_rect,
+                });
+            }
+        }
+        if move_response.dragged() {
+            dragging = true;
+            if let (Some(pointer), Some(drag)) =
+                (move_response.interact_pointer_pos(), self.media_drag)
+            {
+                if matches!(drag.kind, MediaDragKind::Move) {
+                    self.update_selected_media_transform(
+                        drag.start_scale,
+                        drag.start_offset_x
+                            + (pointer.x - drag.start_pointer.x) / canvas.width().max(1.0),
+                        drag.start_offset_y
+                            + (pointer.y - drag.start_pointer.y) / canvas.height().max(1.0),
+                    );
+                }
+            }
+        }
+
+        let handle_size = 12.0;
+        let corners = [
+            image_rect.left_top(),
+            image_rect.right_top(),
+            image_rect.left_bottom(),
+            image_rect.right_bottom(),
+        ];
+        let anchors = [
+            image_rect.right_bottom(),
+            image_rect.left_bottom(),
+            image_rect.right_top(),
+            image_rect.left_top(),
+        ];
+        let painter = ui.painter_at(view);
+        painter.with_clip_rect(view).rect_stroke(
+            image_rect,
+            CornerRadius::ZERO,
+            Stroke::new(1.5, Color32::from_rgb(77, 143, 255)),
+            StrokeKind::Inside,
+        );
+        for (index, (corner, anchor)) in corners.into_iter().zip(anchors).enumerate() {
+            let handle =
+                Rect::from_center_size(corner, vec2(handle_size, handle_size)).intersect(view);
+            if !handle.is_positive() {
+                continue;
+            }
+            let response = ui
+                .interact(
+                    handle,
+                    ui.make_persistent_id(("preview_media_resize", index)),
+                    Sense::drag(),
+                )
+                .on_hover_text("Drag a corner to resize while keeping the media proportions");
+            painter.rect_filled(handle, CornerRadius::same(2), Color32::WHITE);
+            painter.rect_stroke(
+                handle,
+                CornerRadius::same(2),
+                Stroke::new(1.5, Color32::from_rgb(42, 105, 235)),
+                StrokeKind::Inside,
+            );
+            if response.drag_started() {
+                if let Some(pointer) = response.interact_pointer_pos() {
+                    self.media_drag = Some(MediaDragState {
+                        kind: MediaDragKind::Resize,
+                        start_pointer: pointer,
+                        start_scale: transform.0,
+                        start_offset_x: transform.1,
+                        start_offset_y: transform.2,
+                        start_rect: image_rect,
+                    });
+                }
+            }
+            if response.dragged() {
+                dragging = true;
+                if let (Some(pointer), Some(drag)) =
+                    (response.interact_pointer_pos(), self.media_drag)
+                {
+                    if matches!(drag.kind, MediaDragKind::Resize) {
+                        let (scale, offset_x, offset_y) = resize_media_transform(
+                            canvas,
+                            drag.start_rect,
+                            anchor,
+                            corner,
+                            drag.start_pointer,
+                            pointer,
+                            drag.start_scale,
+                        );
+                        self.update_selected_media_transform(scale, offset_x, offset_y);
+                    }
+                }
+            }
+        }
+
+        if self.media_drag.is_some() && !dragging {
+            self.media_drag = None;
+            self.persist_selected_media_transform();
+        }
+    }
+
+    fn update_selected_media_transform(&mut self, scale: f32, offset_x: f32, offset_y: f32) {
+        let Some(selected) = self
+            .data
+            .background_preferences
+            .selected_background_id
+            .as_deref()
+        else {
+            return;
+        };
+        if let Some(asset) = self
+            .data
+            .backgrounds
+            .iter_mut()
+            .find(|asset| asset.id == selected)
+        {
+            asset.scale = scale.clamp(0.1, 5.0);
+            asset.offset_x = offset_x.clamp(-2.0, 2.0);
+            asset.offset_y = offset_y.clamp(-2.0, 2.0);
+        }
+    }
+
+    fn persist_selected_media_transform(&mut self) {
+        self.dirty = true;
+        if let Err(error) = self.store.save(&self.data) {
+            self.notice = Some(("Media transform not saved".into(), error.to_string()));
+        }
+    }
+
+    fn reset_selected_media_transform(&mut self) {
+        if let Some(selected) = self
+            .data
+            .background_preferences
+            .selected_background_id
+            .clone()
+        {
+            if let Some(asset) = self.data.backgrounds.iter_mut().find(|a| a.id == selected) {
+                asset.scale = 1.0;
+                asset.offset_x = 0.0;
+                asset.offset_y = 0.0;
+            }
+            self.persist_selected_media_transform();
+            self.transition_started = Instant::now();
+        }
     }
 
     fn show_help(&mut self, ui: &mut Ui) {
@@ -5278,6 +5540,7 @@ impl ProjectorApp {
         let stage = self.stage_mode;
         let bg = self.background_texture.clone();
         let logo = self.header_logo.clone();
+        let media_transform = self.selected_media_transform();
         let transitioning = ui.ctx().clone();
         egui::CentralPanel::default()
             .frame(Frame::new().fill(Color32::BLACK))
@@ -5302,6 +5565,7 @@ impl ProjectorApp {
                     stage,
                     bg.as_ref(),
                     logo.as_ref(),
+                    media_transform,
                     self.transition_started,
                 ) {
                     transitioning.request_repaint_after(Duration::from_millis(16));
@@ -5548,6 +5812,7 @@ fn paint_slide_canvas(
     stage: StageMode,
     background_texture: Option<&TextureHandle>,
     logo_texture: Option<&TextureHandle>,
+    media_transform: (f32, f32, f32),
     transition_started: Instant,
 ) -> bool {
     if canvas.width() <= 1.0 || canvas.height() <= 1.0 {
@@ -5564,18 +5829,13 @@ fn paint_slide_canvas(
     if let Some(texture) = background_texture {
         let source = texture.resolution_vec2();
         if source.x > 0.0 && source.y > 0.0 {
-            let target_aspect = canvas.width() / canvas.height();
-            let source_aspect = source.x / source.y;
-            let uv = if source_aspect > target_aspect {
-                let visible = target_aspect / source_aspect;
-                let pad = (1.0 - visible) * 0.5;
-                Rect::from_min_max(pos2(pad, 0.0), pos2(1.0 - pad, 1.0))
-            } else {
-                let visible = source_aspect / target_aspect;
-                let pad = (1.0 - visible) * 0.5;
-                Rect::from_min_max(pos2(0.0, pad), pos2(1.0, 1.0 - pad))
-            };
-            painter.image(texture.id(), canvas, uv, Color32::WHITE);
+            let image_rect = transformed_media_rect(canvas, source, media_transform);
+            painter.with_clip_rect(canvas).image(
+                texture.id(),
+                image_rect,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
         }
     }
     if let Some((alpha, overlay)) = brightness_overlay(prefs.brightness) {
@@ -5722,6 +5982,54 @@ fn paint_slide_canvas(
         );
     }
     transitioning
+}
+
+fn transformed_media_rect(canvas: Rect, source: egui::Vec2, transform: (f32, f32, f32)) -> Rect {
+    let cover = (canvas.width() / source.x.max(1.0)).max(canvas.height() / source.y.max(1.0));
+    let scale = if transform.0.is_finite() {
+        transform.0.clamp(0.1, 5.0)
+    } else {
+        1.0
+    };
+    let offset_x = if transform.1.is_finite() {
+        transform.1.clamp(-2.0, 2.0)
+    } else {
+        0.0
+    };
+    let offset_y = if transform.2.is_finite() {
+        transform.2.clamp(-2.0, 2.0)
+    } else {
+        0.0
+    };
+    let size = source * cover * scale;
+    let offset = vec2(offset_x * canvas.width(), offset_y * canvas.height());
+    Rect::from_center_size(canvas.center() + offset, size)
+}
+
+/// Resize a media rect from one corner while keeping the opposite corner fixed
+/// and preserving the media aspect ratio (OBS-style corner drag).
+fn resize_media_transform(
+    canvas: Rect,
+    start_rect: Rect,
+    anchor: egui::Pos2,
+    corner: egui::Pos2,
+    start_pointer: egui::Pos2,
+    pointer: egui::Pos2,
+    start_scale: f32,
+) -> (f32, f32, f32) {
+    let diagonal = corner - anchor;
+    let denom = diagonal.x * diagonal.x + diagonal.y * diagonal.y;
+    let factor = if denom > 1.0 {
+        (pointer - anchor).dot(diagonal) / denom
+    } else {
+        pointer.distance(start_rect.center()) / start_pointer.distance(start_rect.center()).max(1.0)
+    };
+    let scale = (start_scale * factor).clamp(0.1, 5.0);
+    let actual_factor = scale / start_scale.max(0.001);
+    let center = anchor + (start_rect.center() - anchor) * actual_factor;
+    let offset_x = (center.x - canvas.center().x) / canvas.width().max(1.0);
+    let offset_y = (center.y - canvas.center().y) / canvas.height().max(1.0);
+    (scale, offset_x, offset_y)
 }
 
 fn font_family_for(name: &str) -> FontFamily {
@@ -6119,7 +6427,7 @@ const HELP_SECTIONS: &[(&str, &str)] = &[
     ),
     (
         "BACKGROUND RIBBON",
-        "Pick a solid colour, import or delete images and videos, and choose a preset or custom width:height ratio. The live preview and projector use the same fitted screen area. Images and videos play in both. Video playback uses ffmpeg: set MPH_FFMPEG to its path if ffmpeg is not on PATH. Use Pause, Restart, and Loop to control the video.",
+        "Pick a solid colour, import or delete images and videos, search images or videos by name, and choose a preset or custom width:height ratio. The live preview and projector use the same fitted screen area. Images and videos play in both. Drag the selected image or video in the preview to move it, or drag a corner to resize it. Video playback uses the bundled ffmpeg.exe; no system ffmpeg is needed. Use Pause, Restart, and Loop to control the video.",
     ),
     (
         "SERVICE AGENDA",
@@ -6166,5 +6474,53 @@ mod monitor_tests {
     fn unknown_current_monitor_prefers_the_second_screen() {
         assert_eq!(choose_projector_monitor(2, None), Some(1));
         assert_eq!(choose_projector_monitor(3, None), Some(1));
+    }
+}
+
+#[cfg(test)]
+mod media_transform_tests {
+    use super::{resize_media_transform, transformed_media_rect};
+    use eframe::egui::{pos2, vec2, Rect};
+
+    #[test]
+    fn corner_resize_keeps_opposite_corner_and_aspect_ratio() {
+        let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 100.0));
+        let source = vec2(60.0, 60.0);
+        let start_rect = transformed_media_rect(canvas, source, (1.0, 0.0, 0.0));
+        let corner = start_rect.right_bottom();
+        let anchor = start_rect.left_top();
+        let pointer = pos2(150.0, 150.0);
+
+        let transform =
+            resize_media_transform(canvas, start_rect, anchor, corner, corner, pointer, 1.0);
+        let resized = transformed_media_rect(canvas, source, transform);
+
+        assert!((resized.left_top().x - anchor.x).abs() < 0.01);
+        assert!((resized.left_top().y - anchor.y).abs() < 0.01);
+        assert!((resized.width() / resized.height() - 1.0).abs() < 0.01);
+        assert!((resized.width() - 150.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn corner_resize_shrinks_without_flipping() {
+        let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 100.0));
+        let source = vec2(60.0, 60.0);
+        let start_rect = transformed_media_rect(canvas, source, (1.0, 0.0, 0.0));
+        let corner = start_rect.left_top();
+        let anchor = start_rect.right_bottom();
+        let transform = resize_media_transform(
+            canvas,
+            start_rect,
+            anchor,
+            corner,
+            corner,
+            pos2(50.0, 50.0),
+            1.0,
+        );
+        let resized = transformed_media_rect(canvas, source, transform);
+
+        assert!((resized.right_bottom().x - anchor.x).abs() < 0.01);
+        assert!((resized.right_bottom().y - anchor.y).abs() < 0.01);
+        assert!((resized.width() - 50.0).abs() < 0.01);
     }
 }

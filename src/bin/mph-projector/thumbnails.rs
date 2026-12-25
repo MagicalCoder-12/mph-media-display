@@ -88,10 +88,7 @@ impl Thumbnails {
 
 fn decode(path: &Path, video: bool) -> Decoded {
     if video {
-        let program = std::env::var("MPH_FFMPEG")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "ffmpeg".into());
+        let program = crate::ffmpeg::bundled_ffmpeg().ok()?;
         let output = Command::new(program)
             .args(["-v", "error", "-nostdin", "-i"])
             .arg(path)

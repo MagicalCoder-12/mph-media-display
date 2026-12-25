@@ -14,7 +14,7 @@ The Rust desktop shell and core are implemented. `cargo test --locked --offline`
 
 4. Fix sync error reporting and reconciliation. `push_songs` currently discards failed requests, and the UI replaces the song list with a background snapshot. Preserve failed operations for retry and reconcile by song ID and revision without replacing newer local edits. Serialize token refresh across clients using the latest persisted state. Propagate credential persistence errors, protect tokens with Windows credential storage where compatible, and reject insecure remote endpoints. Test offline, 401, rotation, 409, cancellation and concurrent saves.
 5. Validate projection on real Windows multi-monitor setups, including mixed DPI, monitor disconnect, F2–F5, fullscreen, rapid navigation and long service sessions. Check Telugu shaping, font fallback, wrapping and preview/projector consistency against reference slides. Add repeatable visual regression fixtures.
-6. Define FFmpeg distribution and licensing, or an explicit external dependency with a startup diagnostic. Test missing/invalid videos, pause, loop, restart, end-of-file and child-process cleanup. Verify playback and resource usage during a long session.
+6. FFmpeg is bundled as `vendor/ffmpeg/ffmpeg.exe` (GPLv3 notice in `vendor/ffmpeg/LICENSE.txt` and `THIRD_PARTY_NOTICES.txt`) and installed beside the app. Test missing/invalid videos, pause, loop, restart, end-of-file and child-process cleanup. Verify playback and resource usage during a long session.
 
 ## P2 — Release engineering
 
