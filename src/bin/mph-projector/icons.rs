@@ -32,6 +32,7 @@ pub enum Icon {
     Backup,
     Refresh,
     Star,
+    Freeze,
 }
 
 pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
@@ -328,6 +329,41 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             polyline(&[(15.0, 4.8), (18.0, 7.5), (14.4, 8.8)]);
         }
         Icon::Star => paint_star(painter, p(12.0, 12.0), 9.0 * scale, color),
+        Icon::Freeze => {
+            // Six-arm snowflake with small branches.
+            for i in 0..6 {
+                let angle = i as f32 * std::f32::consts::TAU / 6.0;
+                let (sin, cos) = angle.sin_cos();
+                let tip = (12.0 + cos * 8.5, 12.0 + sin * 8.5);
+                line((12.0, 12.0), tip);
+                for branch in [5.2, 7.0] {
+                    let base = (12.0 + cos * branch, 12.0 + sin * branch);
+                    let left_angle = angle + 0.65;
+                    let right_angle = angle - 0.65;
+                    let len = 2.4;
+                    painter.line_segment(
+                        [
+                            p(base.0, base.1),
+                            p(
+                                base.0 + left_angle.cos() * len,
+                                base.1 + left_angle.sin() * len,
+                            ),
+                        ],
+                        thin,
+                    );
+                    painter.line_segment(
+                        [
+                            p(base.0, base.1),
+                            p(
+                                base.0 + right_angle.cos() * len,
+                                base.1 + right_angle.sin() * len,
+                            ),
+                        ],
+                        thin,
+                    );
+                }
+            }
+        }
     }
 }
 

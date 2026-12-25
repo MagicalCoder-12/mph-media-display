@@ -181,6 +181,19 @@ struct MediaDragState {
     start_rect: egui::Rect,
 }
 
+/// Snapshot of everything shown on the projector while Freeze is enabled.
+#[derive(Clone)]
+struct FrozenFrame {
+    slide_text: String,
+    format: UiFormat,
+    prefs: BackgroundPreferences,
+    stage: StageMode,
+    background_texture: Option<TextureHandle>,
+    header_logo: Option<TextureHandle>,
+    media_transform: (f32, f32, f32),
+    started: Instant,
+}
+
 pub struct StartupOptions {
     pub data_dir: Option<PathBuf>,
     pub screenshot_path: Option<PathBuf>,
@@ -212,6 +225,7 @@ pub struct ProjectorApp {
 
     stage_mode: StageMode,
     projector_on: bool,
+    frozen: Option<FrozenFrame>,
     transition_started: Instant,
     thumbnails: crate::thumbnails::Thumbnails,
     header_logo: Option<TextureHandle>,
@@ -356,6 +370,7 @@ impl ProjectorApp {
             title_cache: Vec::new(),
             stage_mode: StageMode::Slide,
             projector_on: options.open_projector,
+            frozen: None,
             transition_started: Instant::now(),
             thumbnails: Default::default(),
             header_logo,
@@ -3792,6 +3807,12 @@ impl ProjectorApp {
         } else {
             self.image_search.trim().to_lowercase()
         };
+        let total = self
+            .data
+            .backgrounds
+            .iter()
+            .filter(|asset| asset.kind.eq_ignore_ascii_case(kind))
+            .count();
         let assets: Vec<BackgroundAsset> = self
             .data
             .backgrounds
@@ -3804,7 +3825,8 @@ impl ProjectorApp {
             })
             .cloned()
             .collect();
-        let search_width = (ui.available_width() - 38.0).max(64.0);
+        let searching = !query.is_empty();
+        let search_width = (ui.available_width() - if searching { 66.0 } else { 38.0 }).max(64.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = vec2(3.0, 0.0);
             let search = if video {
@@ -3817,11 +3839,15 @@ impl ProjectorApp {
                     .hint_text(format!("Search {}s", kind.to_lowercase()))
                     .desired_width(search_width),
             );
-            ui.label(
-                RichText::new(assets.len().to_string())
-                    .size(10.0)
-                    .color(theme::TEXT_TERTIARY),
-            );
+            let count = if searching {
+                format!("{}/{}", assets.len(), total)
+            } else {
+                assets.len().to_string()
+            };
+            ui.label(RichText::new(count).size(10.0).color(theme::TEXT_TERTIARY));
+            if searching && ui.small_button("×").on_hover_text("Clear search").clicked() {
+                *search = String::new();
+            }
         });
         let selected_id = self
             .data
@@ -3844,12 +3870,17 @@ impl ProjectorApp {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
                 if assets.is_empty() {
-                    let empty = if query.is_empty() {
-                        format!("No {} files", kind.to_lowercase())
+                    if searching {
+                        ui.label(
+                            RichText::new("No results found")
+                                .size(11.5)
+                                .color(theme::WARNING),
+                        );
                     } else {
-                        format!("No matching {}s", kind.to_lowercase())
-                    };
-                    ui.label(RichText::new(empty).size(11.0));
+                        ui.label(
+                            RichText::new(format!("No {} files", kind.to_lowercase())).size(11.0),
+                        );
+                    }
                 }
                 for row in assets.chunks(columns) {
                     ui.allocate_ui_with_layout(
@@ -3884,27 +3915,55 @@ impl ProjectorApp {
             ui.push_id(kind, |ui| {
                 ui.menu_button("▾", |ui| {
                     ui.set_width(290.0);
-                    ui.label(RichText::new(format!("All {}s", kind)).strong());
-                    if self
-                        .data
-                        .background_preferences
-                        .selected_background_id
-                        .is_some()
-                        && ui.button("Reset position and size").clicked()
-                    {
-                        self.reset_selected_media_transform();
-                        ui.close();
-                    }
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("All {}s", kind)).strong());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(if searching {
+                                    format!("{}/{}", assets.len(), total)
+                                } else {
+                                    total.to_string()
+                                })
+                                .size(10.5)
+                                .color(theme::TEXT_TERTIARY),
+                            );
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button("Open folder")
+                            .on_hover_text(format!(
+                                "Open the folder where {} files are stored",
+                                kind.to_lowercase()
+                            ))
+                            .clicked()
+                        {
+                            self.open_media_folder(video);
+                            ui.close();
+                        }
+                        if self
+                            .data
+                            .background_preferences
+                            .selected_background_id
+                            .is_some()
+                            && ui.button("Reset position and size").clicked()
+                        {
+                            self.reset_selected_media_transform();
+                            ui.close();
+                        }
+                    });
                     ScrollArea::vertical()
                         .id_salt("all_media")
                         .max_height(280.0)
                         .show(ui, |ui| {
                             if assets.is_empty() {
-                                ui.label(if query.is_empty() {
-                                    "No media files"
+                                if searching {
+                                    ui.label(
+                                        RichText::new("No results found").color(theme::WARNING),
+                                    );
                                 } else {
-                                    "No matching media"
-                                });
+                                    ui.label("No media files");
+                                }
                             }
                             for row in assets.chunks(4) {
                                 ui.horizontal(|ui| {
@@ -4034,6 +4093,20 @@ impl ProjectorApp {
                     }
                 }
             });
+        }
+    }
+
+    fn open_media_folder(&mut self, video: bool) {
+        let dir = self
+            .store
+            .paths
+            .background_folder(if video { "Video" } else { "Image" });
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            self.notice = Some(("Could not open media folder".into(), error.to_string()));
+            return;
+        }
+        if let Err(error) = std::process::Command::new("explorer").arg(&dir).spawn() {
+            self.notice = Some(("Could not open media folder".into(), error.to_string()));
         }
     }
 
@@ -5074,11 +5147,35 @@ impl ProjectorApp {
         ribbon_ui::card_frame().show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new("Live slide")
-                    .font(theme::bold(14.0))
-                    .color(theme::TEXT_PRIMARY),
-            );
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+                ui.label(
+                    RichText::new("Live slide")
+                        .font(theme::bold(14.0))
+                        .color(theme::TEXT_PRIMARY),
+                );
+                let frozen = self.frozen.is_some();
+                if ribbon_ui::icon_button(
+                    ui,
+                    Icon::Freeze,
+                    if frozen {
+                        "Unfreeze projector (resume live output)"
+                    } else {
+                        "Freeze projector output while preview continues"
+                    },
+                    frozen,
+                    20.0,
+                ) {
+                    self.toggle_freeze(ui.ctx());
+                }
+                if frozen {
+                    ui.label(
+                        RichText::new("Projector frozen")
+                            .size(10.5)
+                            .color(theme::WARNING),
+                    );
+                }
+            });
             ui.label(
                 RichText::new("What your congregation will see")
                     .size(10.5)
@@ -5184,6 +5281,22 @@ impl ProjectorApp {
                 ) {
                     self.next_slide();
                 }
+                let can_reset = self.has_media_transform_changes();
+                if ui
+                    .add_enabled(
+                        can_reset,
+                        egui::Button::new(RichText::new("Reset").size(11.5))
+                            .min_size(vec2(58.0, 30.0)),
+                    )
+                    .on_hover_text(if can_reset {
+                        "Reset the selected image or video to its original position and size"
+                    } else {
+                        "Move or resize the selected image or video to enable Reset"
+                    })
+                    .clicked()
+                {
+                    self.reset_selected_media_transform();
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let count = self.deck_len();
                     let text = if count == 0 {
@@ -5195,6 +5308,45 @@ impl ProjectorApp {
                 });
             });
         });
+    }
+
+    fn toggle_freeze(&mut self, ctx: &egui::Context) {
+        if self.frozen.take().is_some() {
+            self.status_message = "Freeze: off".into();
+            self.transition_started = Instant::now();
+            return;
+        }
+        // Video frames share a live texture, so copy the newest frame into a
+        // frozen texture to hold the exact frame on the projector.
+        let background_texture = if let Some(frame) = self
+            .video_player
+            .as_ref()
+            .and_then(|player| player.latest_frame())
+        {
+            Some(ctx.load_texture(
+                "frozen-projector-video",
+                egui::ColorImage::from_rgba_unmultiplied([VIDEO_WIDTH, VIDEO_HEIGHT], &frame),
+                egui::TextureOptions::LINEAR,
+            ))
+        } else {
+            self.background_texture.clone()
+        };
+        self.frozen = Some(FrozenFrame {
+            slide_text: self.current_slide_text(),
+            format: self.format.clone(),
+            prefs: self.data.background_preferences.clone(),
+            stage: self.stage_mode,
+            background_texture,
+            header_logo: self.header_logo.clone(),
+            media_transform: self.selected_media_transform(),
+            started: Instant::now(),
+        });
+        self.status_message = "Freeze: on (projector held)".into();
+    }
+
+    fn has_media_transform_changes(&self) -> bool {
+        let (scale, offset_x, offset_y) = self.selected_media_transform();
+        (scale - 1.0).abs() > 0.001 || offset_x.abs() > 0.001 || offset_y.abs() > 0.001
     }
 
     fn selected_media_transform(&self) -> (f32, f32, f32) {
@@ -5534,13 +5686,30 @@ impl ProjectorApp {
             self.status_message = "Projector: off".into();
             return;
         }
-        let text = self.current_slide_text();
-        let prefs = self.data.background_preferences.clone();
-        let format = self.format.clone();
-        let stage = self.stage_mode;
-        let bg = self.background_texture.clone();
-        let logo = self.header_logo.clone();
-        let media_transform = self.selected_media_transform();
+        let (text, prefs, format, stage, bg, logo, media_transform, transition_started) =
+            if let Some(frozen) = &self.frozen {
+                (
+                    frozen.slide_text.clone(),
+                    frozen.prefs.clone(),
+                    frozen.format.clone(),
+                    frozen.stage,
+                    frozen.background_texture.clone(),
+                    frozen.header_logo.clone(),
+                    frozen.media_transform,
+                    frozen.started,
+                )
+            } else {
+                (
+                    self.current_slide_text(),
+                    self.data.background_preferences.clone(),
+                    self.format.clone(),
+                    self.stage_mode,
+                    self.background_texture.clone(),
+                    self.header_logo.clone(),
+                    self.selected_media_transform(),
+                    self.transition_started,
+                )
+            };
         let transitioning = ui.ctx().clone();
         egui::CentralPanel::default()
             .frame(Frame::new().fill(Color32::BLACK))
@@ -5566,7 +5735,7 @@ impl ProjectorApp {
                     bg.as_ref(),
                     logo.as_ref(),
                     media_transform,
-                    self.transition_started,
+                    transition_started,
                 ) {
                     transitioning.request_repaint_after(Duration::from_millis(16));
                 }
@@ -6427,7 +6596,7 @@ const HELP_SECTIONS: &[(&str, &str)] = &[
     ),
     (
         "BACKGROUND RIBBON",
-        "Pick a solid colour, import or delete images and videos, search images or videos by name, and choose a preset or custom width:height ratio. The live preview and projector use the same fitted screen area. Images and videos play in both. Drag the selected image or video in the preview to move it, or drag a corner to resize it. Video playback uses the bundled ffmpeg.exe; no system ffmpeg is needed. Use Pause, Restart, and Loop to control the video.",
+        "Pick a solid colour, import or delete images and videos, search images or videos by name, and choose a preset or custom width:height ratio. The live preview and projector use the same fitted screen area. Images and videos play in both. Drag the selected image or video in the preview to move it, or drag a corner to resize it; Reset in the Live slide card restores its position and size when changed. Use the ▾ menu to open the image or video folder. Video playback uses the bundled ffmpeg.exe; no system ffmpeg is needed. Use Pause, Restart, and Loop to control the video.",
     ),
     (
         "SERVICE AGENDA",
@@ -6435,7 +6604,7 @@ const HELP_SECTIONS: &[(&str, &str)] = &[
     ),
     (
         "STAGE AND PROJECTOR",
-        "F2 sends a black screen, F3 shows only the background, F4 shows the logo, and F5 opens or closes the projector window. Press the same stage key again, or change slides, to return to live text. Esc closes the projector window.",
+        "F2 sends a black screen, F3 shows only the background, F4 shows the logo, and F5 opens or closes the projector window. Press the same stage key again, or change slides, to return to live text. Esc closes the projector window. The snowflake button beside Live slide freezes the projector output while you keep editing in the preview; click it again to resume live output.",
     ),
     (
         "BIBLE",
