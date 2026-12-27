@@ -251,6 +251,7 @@ pub struct ProjectorApp {
     /// Multi-verse selection (indices into `bible_matches`) for the agenda.
     verse_selection: Option<Range<usize>>,
     verse_select_anchor: Option<usize>,
+    verse_dragging: bool,
 
     selected_range: Option<Range<usize>>,
     pending_cursor: Option<usize>,
@@ -397,6 +398,7 @@ impl ProjectorApp {
             bible_book_offset: None,
             verse_selection: None,
             verse_select_anchor: None,
+            verse_dragging: false,
             selected_range: None,
             pending_cursor: None,
             app_clipboard: String::new(),
@@ -2569,6 +2571,7 @@ impl ProjectorApp {
                 self.bible_matches.clear();
                 self.verse_selection = None;
                 self.verse_select_anchor = None;
+                self.verse_dragging = false;
                 self.bible_deck = SlideDeck::default();
                 self.rebuild_title_cache();
                 self.apply_filter();
@@ -2866,7 +2869,7 @@ impl ProjectorApp {
         self.set_slide(previous);
     }
 
-    fn toggle_hide_text(&mut self, _icon: super::icons::Icon, _label: &str) -> bool {
+    fn toggle_hide_text(&mut self) -> bool {
         // F3 only decides whether slide text is shown; it never changes the
         // stage. Backgrounds, videos and slide changes all leave the flag alone.
         let was = self.data.background_preferences.hide_text;
@@ -3009,6 +3012,7 @@ impl ProjectorApp {
         self.bible_matches = matches;
         self.verse_selection = None;
         self.verse_select_anchor = None;
+        self.verse_dragging = false;
         self.bible_deck = deck;
         self.selected_slide = 0;
         self.stage_mode = StageMode::Slide;
@@ -3313,8 +3317,16 @@ impl ProjectorApp {
                 ) {
                     self.toggle_stage(StageMode::Logo);
                 }
-                if self.toggle_hide_text(Icon::HideText, "Hide text  F3") {
-                    self.set_status(if self.data.background_preferences.hide_text {
+                if ribbon_ui::header_button(
+                    ui,
+                    Icon::HideText,
+                    "Hide text  F3",
+                    false,
+                    self.data.background_preferences.hide_text,
+                    "Hide or show the slide text (F3)",
+                ) {
+                    let hidden = self.toggle_hide_text();
+                    self.set_status(if hidden {
                         "Hide text: on"
                     } else {
                         "Hide text: off"
@@ -5191,6 +5203,7 @@ impl ProjectorApp {
                         if ui.small_button("Clear selection").clicked() {
                             self.verse_selection = None;
                             self.verse_select_anchor = None;
+                            self.verse_dragging = false;
                         }
                     }
                     if ribbon_ui::compact_button_styled(
@@ -5210,6 +5223,9 @@ impl ProjectorApp {
             ui.separator();
             let pointer_down = ui.input(|input| input.pointer.primary_down());
             let shift = ui.input(|input| input.modifiers.shift);
+            if !pointer_down {
+                self.verse_dragging = false;
+            }
             ScrollArea::vertical()
                 .id_salt("bible_verse_text_list")
                 .auto_shrink([false, false])
@@ -5280,10 +5296,11 @@ impl ProjectorApp {
                             }
                             self.transition_started = Instant::now();
                         } else if response.drag_started() {
+                            self.verse_dragging = true;
                             self.verse_select_anchor = Some(index);
                             self.verse_selection = Some(index..index + 1);
                             self.selected_slide = index;
-                        } else if pointer_down && response.hovered() {
+                        } else if self.verse_dragging && pointer_down && response.hovered() {
                             if let Some(anchor) = self.verse_select_anchor {
                                 let start = anchor.min(index);
                                 let end = anchor.max(index) + 1;
@@ -6061,7 +6078,7 @@ impl ProjectorApp {
             self.toggle_stage(StageMode::Black);
         }
         if ui.input(|input| input.key_pressed(egui::Key::F3)) {
-            self.toggle_hide_text(Icon::HideText, "Hide text  F3");
+            self.toggle_hide_text();
         }
         if ui.input(|input| input.key_pressed(egui::Key::F4)) {
             self.toggle_stage(StageMode::Logo);
@@ -6113,7 +6130,7 @@ impl ProjectorApp {
             self.toggle_stage(StageMode::Black);
         }
         if keys.1 {
-            self.toggle_hide_text(Icon::HideText, "Hide text  F3");
+            self.toggle_hide_text();
         }
         if keys.2 {
             self.toggle_stage(StageMode::Logo);
