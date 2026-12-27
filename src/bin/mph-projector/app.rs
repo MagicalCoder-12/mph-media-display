@@ -248,6 +248,9 @@ pub struct ProjectorApp {
     bible_verse_numbers: Vec<i32>,
     bible_chapter: Option<i32>,
     bible_book_offset: Option<f32>,
+    /// Multi-verse selection (indices into `bible_matches`) for the agenda.
+    verse_selection: Option<Range<usize>>,
+    verse_select_anchor: Option<usize>,
 
     selected_range: Option<Range<usize>>,
     pending_cursor: Option<usize>,
@@ -392,6 +395,8 @@ impl ProjectorApp {
             bible_verse_numbers: Vec::new(),
             bible_chapter: None,
             bible_book_offset: None,
+            verse_selection: None,
+            verse_select_anchor: None,
             selected_range: None,
             pending_cursor: None,
             app_clipboard: String::new(),
@@ -2041,33 +2046,64 @@ impl ProjectorApp {
         self.status_message = "Added song to agenda".into();
     }
 
+    fn selected_verse_range(&self) -> Range<usize> {
+        if let Some(range) = self.verse_selection.clone() {
+            let max = self.bible_matches.len();
+            let start = range.start.min(max);
+            let end = range.end.min(max).max(start);
+            if start < end {
+                return start..end;
+            }
+        }
+        let index = self
+            .selected_slide
+            .min(self.bible_matches.len().saturating_sub(1));
+        if self.bible_matches.is_empty() {
+            0..0
+        } else {
+            index..index + 1
+        }
+    }
+
+    fn bible_verses_title(&self, verses: &[BibleVerse]) -> String {
+        let bible_name = self
+            .data
+            .bibles
+            .get(self.bible_index)
+            .map(|bible| bible.name.as_str())
+            .unwrap_or("Bible");
+        format_bible_verses_title(verses, bible_name)
+    }
+
     fn add_selected_verse_to_agenda(&mut self) {
-        let Some(bible) = self.data.bibles.get(self.bible_index).cloned() else {
+        if self.data.bibles.is_empty() {
             self.notice = Some((
                 "Bible".into(),
                 "Choose or import a Bible translation first.".into(),
             ));
             return;
-        };
+        }
         if self.bible_matches.is_empty() {
             self.status_message = "Select a verse before adding it to the agenda.".into();
             return;
         }
-        let index = self
-            .selected_slide
-            .min(self.bible_matches.len().saturating_sub(1));
-        let verse = &self.bible_matches[index];
-        let title = format!("{} ({})", verse.reference(), bible.name);
-        let snapshot = format!("{}\n{}", verse.text, verse.reference());
+        let range = self.selected_verse_range();
+        let verses: Vec<BibleVerse> = self.bible_matches[range].to_vec();
+        let title = self.bible_verses_title(&verses);
+        let snapshot = verses
+            .iter()
+            .map(|verse| format!("{}\n{}", verse.text, verse.reference()))
+            .collect::<Vec<_>>()
+            .join("\n\n");
         self.data.agenda.push(AgendaItem {
             id: new_id(),
             song_id: None,
-            title,
+            title: title.clone(),
             lyrics_snapshot: snapshot,
         });
         self.agenda_selected = Some(self.data.agenda.len() - 1);
         self.persist_agenda();
-        self.status_message = "Added verse to agenda".into();
+        self.status_message = format!("Added {title} to agenda");
     }
 
     fn remove_agenda_item(&mut self) {
@@ -2107,19 +2143,32 @@ impl ProjectorApp {
         let Some(index) = self.agenda_selected else {
             return;
         };
+        if index >= self.data.agenda.len() {
+            return;
+        }
+        let bible_update = if self.workspace == Workspace::Bible {
+            let range = self.selected_verse_range();
+            if range.is_empty() {
+                self.status_message = "Select a verse before updating the agenda.".into();
+                return;
+            }
+            let verses = self.bible_matches[range].to_vec();
+            let title = self.bible_verses_title(&verses);
+            let snapshot = verses
+                .iter()
+                .map(|verse| format!("{}\n{}", verse.text, verse.reference()))
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            Some((title, snapshot))
+        } else {
+            None
+        };
         let Some(item) = self.data.agenda.get_mut(index) else {
             return;
         };
-        if self.workspace == Workspace::Bible {
-            let Some(verse) = self.bible_matches.get(self.selected_slide) else {
-                self.status_message = "Select a verse before updating the agenda.".into();
-                return;
-            };
-            let Some(bible) = self.data.bibles.get(self.bible_index) else {
-                return;
-            };
-            item.title = format!("{} ({})", verse.reference(), bible.name);
-            item.lyrics_snapshot = format!("{}\n{}", verse.text, verse.reference());
+        if let Some((title, snapshot)) = bible_update {
+            item.title = title;
+            item.lyrics_snapshot = snapshot;
             item.song_id = None;
             self.persist_agenda();
             self.status_message = "Updated agenda item".into();
@@ -2327,10 +2376,10 @@ impl ProjectorApp {
             if ribbon_ui::compact_button_styled(
                 ui,
                 None,
-                "+ Add verse",
-                76.0,
+                "+ Add verses",
+                82.0,
                 24.0,
-                "Add the selected Bible verse to the agenda",
+                "Add the selected Bible verse or range to the agenda",
                 true,
                 false,
             ) {
@@ -2518,6 +2567,8 @@ impl ProjectorApp {
                 self.selected_range = None;
                 self.agenda_selected = None;
                 self.bible_matches.clear();
+                self.verse_selection = None;
+                self.verse_select_anchor = None;
                 self.bible_deck = SlideDeck::default();
                 self.rebuild_title_cache();
                 self.apply_filter();
@@ -2956,6 +3007,8 @@ impl ProjectorApp {
             bible.name
         );
         self.bible_matches = matches;
+        self.verse_selection = None;
+        self.verse_select_anchor = None;
         self.bible_deck = deck;
         self.selected_slide = 0;
         self.stage_mode = StageMode::Slide;
@@ -4474,31 +4527,44 @@ impl ProjectorApp {
                         .inner_margin(egui::Margin::symmetric(10, 10)),
                 )
                 .show(ui, |ui| self.show_library_panel(ui));
+            egui::Panel::right("preview_panel")
+                .resizable(true)
+                .default_size(404.0)
+                .size_range(330.0..=560.0)
+                .frame(
+                    Frame::new()
+                        .fill(theme::APP_BACKGROUND)
+                        .inner_margin(egui::Margin::symmetric(10, 10)),
+                )
+                .show(ui, |ui| self.show_preview_panel(ui));
+            egui::CentralPanel::default()
+                .frame(
+                    Frame::new()
+                        .fill(theme::APP_BACKGROUND)
+                        .inner_margin(egui::Margin::symmetric(4, 10)),
+                )
+                .show(ui, |ui| self.show_editor_panel(ui));
+        } else {
+            // Bible workspace: agenda + Bible browser on the left, full verse
+            // text and the live preview (with media controls above it) on the right.
+            egui::Panel::left("bible_left_panel")
+                .resizable(true)
+                .default_size(380.0)
+                .size_range(280.0..=560.0)
+                .frame(
+                    Frame::new()
+                        .fill(theme::APP_BACKGROUND)
+                        .inner_margin(egui::Margin::symmetric(10, 10)),
+                )
+                .show(ui, |ui| self.show_bible_panel(ui));
+            egui::CentralPanel::default()
+                .frame(
+                    Frame::new()
+                        .fill(theme::APP_BACKGROUND)
+                        .inner_margin(egui::Margin::symmetric(4, 10)),
+                )
+                .show(ui, |ui| self.show_bible_workspace(ui));
         }
-        egui::Panel::right("preview_panel")
-            .resizable(true)
-            .default_size(404.0)
-            .size_range(330.0..=560.0)
-            .frame(
-                Frame::new()
-                    .fill(theme::APP_BACKGROUND)
-                    .inner_margin(egui::Margin::symmetric(10, 10)),
-            )
-            .show(ui, |ui| self.show_preview_panel(ui));
-
-        egui::CentralPanel::default()
-            .frame(
-                Frame::new()
-                    .fill(theme::APP_BACKGROUND)
-                    .inner_margin(egui::Margin::symmetric(4, 10)),
-            )
-            .show(ui, |ui| {
-                if self.workspace == Workspace::Songs {
-                    self.show_editor_panel(ui);
-                } else {
-                    self.show_bible_panel(ui);
-                }
-            });
     }
 
     fn show_library_panel(&mut self, ui: &mut Ui) {
@@ -5091,6 +5157,145 @@ impl ProjectorApp {
         }
     }
 
+    fn show_bible_workspace(&mut self, ui: &mut Ui) {
+        let total = ui.available_height();
+        let verses_height = (total * 0.52).clamp(180.0, (total - 260.0).max(180.0));
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), verses_height),
+            Layout::top_down(Align::Min),
+            |ui| self.show_verse_list(ui),
+        );
+        ui.add_space(8.0);
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), ui.available_height()),
+            Layout::top_down(Align::Min),
+            |ui| self.show_live_card(ui),
+        );
+    }
+
+    /// Full verse text with click, shift-click and drag multi-selection.
+    fn show_verse_list(&mut self, ui: &mut Ui) {
+        ribbon_ui::card_frame().show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            ui.set_width(ui.available_width());
+            let verses = self.bible_matches.clone();
+            let selection = self.verse_selection.clone();
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(&self.bible_message)
+                        .font(theme::bold(13.0))
+                        .color(theme::TEXT_PRIMARY),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if selection.as_ref().is_some_and(|r| r.len() > 1) {
+                        if ui.small_button("Clear selection").clicked() {
+                            self.verse_selection = None;
+                            self.verse_select_anchor = None;
+                        }
+                    }
+                    if ribbon_ui::compact_button_styled(
+                        ui,
+                        None,
+                        "Add to agenda",
+                        96.0,
+                        24.0,
+                        "Add the selected verse or range to the service agenda",
+                        true,
+                        false,
+                    ) {
+                        self.add_selected_verse_to_agenda();
+                    }
+                });
+            });
+            ui.separator();
+            let pointer_down = ui.input(|input| input.pointer.primary_down());
+            let shift = ui.input(|input| input.modifiers.shift);
+            ScrollArea::vertical()
+                .id_salt("bible_verse_text_list")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(0.0, 1.0);
+                    if verses.is_empty() {
+                        ui.label(
+                            RichText::new("Enter a reference on the left, for example Luke 1:1-4.")
+                                .size(12.0)
+                                .color(theme::TEXT_SECONDARY),
+                        );
+                    }
+                    for (index, verse) in verses.iter().enumerate() {
+                        let selected = selection.as_ref().is_some_and(|r| r.contains(&index));
+                        let current = index == self.selected_slide;
+                        let fill = if selected {
+                            theme::ACCENT_LIGHT
+                        } else if current {
+                            theme::SURFACE_HOVER
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        let inner = egui::Frame::NONE
+                            .fill(fill)
+                            .inner_margin(egui::Margin::symmetric(8, 4))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+                                    ui.label(
+                                        RichText::new(verse.verse.to_string())
+                                            .size(12.0)
+                                            .strong()
+                                            .color(if selected || current {
+                                                theme::ACCENT_DARK
+                                            } else {
+                                                theme::TEXT_TERTIARY
+                                            }),
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&verse.text)
+                                                .size(13.0)
+                                                .color(theme::TEXT_PRIMARY),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                            })
+                            .response;
+                        let response = ui.interact(
+                            inner.rect,
+                            ui.make_persistent_id(("bible_verse_row", index)),
+                            Sense::click(),
+                        );
+                        if response.clicked() {
+                            let anchor = self.verse_select_anchor.unwrap_or(index);
+                            if shift {
+                                let start = anchor.min(index);
+                                let end = anchor.max(index) + 1;
+                                self.verse_selection = Some(start..end);
+                                self.selected_slide = start;
+                                self.verse_select_anchor = Some(anchor);
+                            } else {
+                                self.verse_select_anchor = Some(index);
+                                self.verse_selection = Some(index..index + 1);
+                                self.selected_slide = index;
+                            }
+                            self.transition_started = Instant::now();
+                        } else if response.drag_started() {
+                            self.verse_select_anchor = Some(index);
+                            self.verse_selection = Some(index..index + 1);
+                            self.selected_slide = index;
+                        } else if pointer_down && response.hovered() {
+                            if let Some(anchor) = self.verse_select_anchor {
+                                let start = anchor.min(index);
+                                let end = anchor.max(index) + 1;
+                                self.verse_selection = Some(start..end);
+                                self.selected_slide = start;
+                            }
+                        }
+                    }
+                });
+        });
+    }
+
     fn show_preview_panel(&mut self, ui: &mut Ui) {
         let total_height = ui.available_height();
         let slides_height = (total_height * 0.40).clamp(150.0, (total_height - 220.0).max(150.0));
@@ -5202,6 +5407,9 @@ impl ProjectorApp {
                     .size(10.5)
                     .color(theme::TEXT_SECONDARY),
             );
+            if self.workspace == Workspace::Bible {
+                self.show_media_controls_bar(ui);
+            }
             ui.add_space(4.0);
 
             let button_space = 38.0;
@@ -5329,6 +5537,67 @@ impl ProjectorApp {
                 });
             });
         });
+    }
+
+    /// Compact video/media control strip placed above the preview in the Bible workspace.
+    fn show_media_controls_bar(&mut self, ui: &mut Ui) {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
+            let has_player = self.video_player.is_some();
+            let paused = self
+                .video_player
+                .as_ref()
+                .is_some_and(|player| player.is_paused());
+            let label = if paused { "Play" } else { "Pause" };
+            if ui
+                .add_enabled(
+                    has_player,
+                    egui::Button::new(RichText::new(label).size(11.0)).min_size(vec2(64.0, 24.0)),
+                )
+                .on_hover_text("Pause or continue the background video")
+                .clicked()
+            {
+                if let Some(player) = &self.video_player {
+                    player.toggle_pause();
+                }
+            }
+            if ui
+                .add_enabled(
+                    has_player,
+                    egui::Button::new(RichText::new("Restart").size(11.0))
+                        .min_size(vec2(58.0, 24.0)),
+                )
+                .on_hover_text("Play the background video from the start")
+                .clicked()
+            {
+                if let Some(player) = &self.video_player {
+                    player.restart();
+                }
+            }
+            let mut loop_video = self.data.background_preferences.video_loop;
+            if ui
+                .checkbox(&mut loop_video, RichText::new("Loop").size(11.0))
+                .changed()
+            {
+                self.data.background_preferences.video_loop = loop_video;
+                self.dirty = true;
+                if let Some(player) = &self.video_player {
+                    player.set_loop(loop_video);
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let label = if self.video_player.is_some() {
+                    "Video"
+                } else if self.background_texture.is_some() {
+                    "Image"
+                } else {
+                    "No media"
+                };
+                ui.label(RichText::new(label).size(10.5).color(theme::TEXT_TERTIARY));
+            });
+        });
+        ui.separator();
     }
 
     fn toggle_freeze(&mut self, _ctx: &egui::Context) {
@@ -6603,6 +6872,46 @@ fn ribbon_caption(tab: RibbonTab, index: usize) -> Option<&'static str> {
     }
 }
 
+fn format_bible_verses_title(verses: &[BibleVerse], bible_name: &str) -> String {
+    let Some(first) = verses.first() else {
+        return bible_name.to_string();
+    };
+    let reference = if verses.len() == 1 {
+        first.reference()
+    } else {
+        let same_chapter = verses
+            .iter()
+            .all(|v| v.book == first.book && v.chapter == first.chapter);
+        if same_chapter {
+            let numbers: Vec<i32> = verses.iter().map(|v| v.verse).collect();
+            let consecutive = numbers.windows(2).all(|pair| pair[1] == pair[0] + 1);
+            if consecutive {
+                format!(
+                    "{} {}:{}-{}",
+                    first.book,
+                    first.chapter,
+                    numbers[0],
+                    numbers[numbers.len() - 1]
+                )
+            } else {
+                let list = numbers
+                    .iter()
+                    .map(|number| number.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!("{} {}:{}", first.book, first.chapter, list)
+            }
+        } else {
+            verses
+                .iter()
+                .map(|verse| verse.reference())
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    };
+    format!("{reference} ({bible_name})")
+}
+
 const HELP_SECTIONS: &[(&str, &str)] = &[
     (
         "QUICK START",
@@ -6626,7 +6935,7 @@ const HELP_SECTIONS: &[(&str, &str)] = &[
     ),
     (
         "SERVICE AGENDA",
-        "Add the current song from the song library or the selected verse from the Bible. Click an item to load it. Update replaces the selected item with the current editor content. Remove, Up, and Down change the list. Save and Import use .mphagenda or JSON files.",
+        "Add the current song from the song library or the selected verse/range from the Bible (click, Shift-click or drag across verses in the Bible workspace to select several at once). Click an item to load it. Update replaces the selected item with the current selection. Remove, Up, and Down change the list. Save and Import use .mphagenda or JSON files.",
     ),
     (
         "STAGE AND PROJECTOR",
@@ -6634,7 +6943,7 @@ const HELP_SECTIONS: &[(&str, &str)] = &[
     ),
     (
         "BIBLE",
-        "Choose a translation, enter a reference like John 3:16 or Psalm 23:1-6, and press Enter or Go. The verses appear as consecutive slides. Import Bible accepts a JSON translation or a VideoPsalm SQLite .db file. The old Genesis crash input now shows a clear message instead of closing the app.",
+        "The Bible workspace has the agenda and colour-coded books/chapters/verses on the left, and the full verse text above the live preview (with media controls across the top) on the right. Enter a reference like John 3:16 or Luke 1:1-4 and press Enter or Go. Click, Shift-click or drag across verses to select a range, then Add to agenda saves it as one item such as Luke 1:1-4. Import Bible accepts a JSON translation or a VideoPsalm SQLite .db file.",
     ),
     (
         "SAVED DATA, SYNC, AND BACKUP",
@@ -6717,5 +7026,52 @@ mod media_transform_tests {
         assert!((resized.right_bottom().x - anchor.x).abs() < 0.01);
         assert!((resized.right_bottom().y - anchor.y).abs() < 0.01);
         assert!((resized.width() - 50.0).abs() < 0.01);
+    }
+}
+
+#[cfg(test)]
+mod bible_title_tests {
+    use super::format_bible_verses_title;
+    use mph_core::BibleVerse;
+
+    fn verse(book: &str, chapter: i32, number: i32) -> BibleVerse {
+        BibleVerse {
+            book: book.into(),
+            chapter,
+            verse: number,
+            ..BibleVerse::default()
+        }
+    }
+
+    #[test]
+    fn consecutive_verses_become_one_range() {
+        let verses = vec![
+            verse("Luke", 1, 1),
+            verse("Luke", 1, 2),
+            verse("Luke", 1, 3),
+            verse("Luke", 1, 4),
+        ];
+        assert_eq!(
+            format_bible_verses_title(&verses, "TELV-BSI"),
+            "Luke 1:1-4 (TELV-BSI)"
+        );
+    }
+
+    #[test]
+    fn non_consecutive_verses_are_comma_separated() {
+        let verses = vec![verse("Luke", 1, 1), verse("Luke", 1, 3)];
+        assert_eq!(
+            format_bible_verses_title(&verses, "TELV-BSI"),
+            "Luke 1:1,3 (TELV-BSI)"
+        );
+    }
+
+    #[test]
+    fn single_verse_keeps_its_reference() {
+        let verses = vec![verse("John", 3, 16)];
+        assert_eq!(
+            format_bible_verses_title(&verses, "TELV-BSI"),
+            "John 3:16 (TELV-BSI)"
+        );
     }
 }
