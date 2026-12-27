@@ -7,12 +7,12 @@
 - **Open folder** button in the Image/Video `▾` dropdown opens `images/` or `videos/` in Explorer (`open_media_folder`), creating the folder if needed.
 - **Search feedback:** `3/36` result count while searching, `×` clear-search button, and "No results found" in the thumbnail gallery and dropdown popup.
 - **Reset button** beside `Next ›` in the Live slide card, disabled unless the selected media has been moved or resized (`has_media_transform_changes`), calling `reset_selected_media_transform()`.
-- **Freeze SVG button** (snowflake `Icon::Freeze`) beside "Live slide": snapshots slide, format, preferences, stage, background/video frame, logo and media transform (`FrozenFrame`) and renders that snapshot in `projector_view` while the preview continues to show edits; clicking again resumes live output.
+- **Freeze SVG button** (snowflake `Icon::Freeze`) beside "Live slide": holds slide, format, preferences, stage, image background and media transform (`FrozenFrame`) in `projector_view` while the preview continues to show edits; a playing video keeps streaming live frames to the projector during freeze, and clicking again resumes live output.
 
 ## Remaining / optional polish
 - Check Video group controls at narrower window widths (below ~1100 px); if they clip, compact the video-control row height.
 - Interactive/manual QA on a second PC with the installed MSI: verify Open folder path, search with no matches, Reset enable/disable after drag, and Freeze on/off with both image and video backgrounds.
-- When publishing, bump the version and build a new signed/official MSI (`scripts/build-msi.ps1`) and release assets.
+- **1.0.8:** F3 (hide text) is now a persistent preference (`BackgroundPreferences::hide_text`) that no longer resets on background change; `paint_slide_canvas` previews and freezes honour it. Freeze pauses the video decoder (`VideoPlayer::set_paused`) instead of the freeze path killing it, and resumes on unfreeze. Reset on the Live card now switches the selected background to None so editing never mutates the frozen preview.)
 
 ## Verification checklist
 - `cargo fmt --all -- --check`, `cargo test --locked --offline` (bundled-ffmpeg tests pass with PATH/MPH_FFMPEG cleared).

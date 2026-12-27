@@ -1,6 +1,6 @@
 # MPH Projector — Rust port
 
-## MPH media display 1.0.7
+## MPH media display 1.0.8
 
 Build the Windows desktop application with `cargo build --release --locked --bin mph-media-display`.
 The executable is written to `target/release/mph-media-display.exe`.
@@ -42,6 +42,8 @@ Native egui/eframe window with a rebuilt Word-style ribbon:
 - Help > Export/Import moves the whole library in a `.mphbundle` ZIP with media copies
 - Bundled Telugu fonts and optional Segoe UI, so Telugu lyrics render in the preview
 - Stage keys F2/F3/F4, F5 projector window, slide/verse keyboard navigation
+- F3 toggles text hiding on its own: switching backgrounds, videos or slides never re-enables the text, and the frozen projector output keeps your hide-text choice
+- Freezing holds the slide, layout, stage and media position/size on the projector while you keep editing in the preview; a playing video continues to play live on the projector even while frozen, and unfreezing resumes the live output
 
 Sync is started by Save write-through, Sync now, or Refresh now. It does not run on a 60-second timer yet.
 

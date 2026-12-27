@@ -16,6 +16,9 @@ pub const VIDEO_HEIGHT: usize = 540;
 enum PlayerCommand {
     Restart,
     SetLoop(bool),
+    /// Hold the decoder on its current frame or resume playback.
+    #[allow(dead_code)]
+    SetPaused(bool),
     Stop,
 }
 
@@ -78,6 +81,15 @@ impl VideoPlayer {
 
     pub fn set_loop(&self, loop_video: bool) {
         let _ = self.commands.send(PlayerCommand::SetLoop(loop_video));
+    }
+
+    /// Hold the decoder without restarting it, or resume from where it stopped.
+    /// The flag is applied synchronously so callers (the freeze button) observe
+    /// it immediately; the decoder thread keeps the last frame while paused.
+    #[allow(dead_code)]
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Relaxed);
+        let _ = self.commands.send(PlayerCommand::SetPaused(paused));
     }
 }
 
@@ -203,6 +215,9 @@ fn supervisor(
                         start(loop_video, &mut child, &mut frames, &error);
                     }
                 }
+                PlayerCommand::SetPaused(value) => {
+                    paused.store(value, Ordering::Relaxed);
+                }
             }
         }
         if stopped {
@@ -250,6 +265,9 @@ fn supervisor(
                         }
                         start(loop_video, &mut child, &mut frames, &error);
                     }
+                }
+                PlayerCommand::SetPaused(value) => {
+                    paused.store(value, Ordering::Relaxed);
                 }
             },
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -315,6 +333,17 @@ mod tests {
         player.toggle_pause();
         assert!(player.is_paused());
         player.toggle_pause();
+        assert!(!player.is_paused());
+        // Freeze (keep frame, stop decoding) and resume must leave the player usable.
+        player.set_paused(true);
+        assert!(player.is_paused());
+        player.set_paused(true);
+        assert!(player.is_paused());
+        let frozen = player.latest_frame().expect("frame while frozen");
+        assert_eq!(frozen.len(), VIDEO_WIDTH * VIDEO_HEIGHT * 4);
+        player.set_paused(false);
+        assert!(!player.is_paused());
+        player.set_paused(false);
         assert!(!player.is_paused());
         drop(player);
         let _ = std::fs::remove_dir_all(&dir);

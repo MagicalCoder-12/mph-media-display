@@ -90,6 +90,9 @@ pub struct BackgroundPreferences {
     pub video_loop: bool,
     pub auto_fit: bool,
     pub logo_path: Option<String>,
+    /// When true the slide text is hidden on the projector. Kept outside
+    /// BackgroundPreferences so switching backgrounds never re-enables it.
+    pub hide_text: bool,
 }
 
 impl Default for BackgroundPreferences {
@@ -106,6 +109,7 @@ impl Default for BackgroundPreferences {
             video_loop: true,
             auto_fit: false,
             logo_path: None,
+            hide_text: false,
         }
     }
 }

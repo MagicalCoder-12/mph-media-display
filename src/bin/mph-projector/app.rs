@@ -191,6 +191,8 @@ struct FrozenFrame {
     background_texture: Option<TextureHandle>,
     header_logo: Option<TextureHandle>,
     media_transform: (f32, f32, f32),
+    /// Keep streaming video frames on the projector while frozen.
+    live_video: bool,
     started: Instant,
 }
 
@@ -1162,8 +1164,10 @@ impl ProjectorApp {
         );
         thread::spawn(move || {
             let mut client = SongApiClient::new(&base_url, &device_file);
-            let mut temp = AppData::default();
-            temp.songs = songs.clone();
+            let mut temp = AppData {
+                songs: songs.clone(),
+                ..Default::default()
+            };
             let mut queue_results = Vec::new();
             let mut failure = None;
             for pending in queued {
@@ -2770,6 +2774,14 @@ impl ProjectorApp {
             .unwrap_or_default()
     }
 
+    fn effective_slide_text(&self) -> String {
+        if self.data.background_preferences.hide_text {
+            String::new()
+        } else {
+            self.current_slide_text()
+        }
+    }
+
     fn set_slide(&mut self, index: usize) {
         let len = self.deck_len();
         if len == 0 {
@@ -2801,6 +2813,18 @@ impl ProjectorApp {
     fn previous_verse_slide(&mut self) {
         let previous = self.deck().previous_verse_slide(self.selected_slide);
         self.set_slide(previous);
+    }
+
+    fn toggle_hide_text(&mut self, _icon: super::icons::Icon, _label: &str) -> bool {
+        // F3 only decides whether slide text is shown; it never changes the
+        // stage. Backgrounds, videos and slide changes all leave the flag alone.
+        let was = self.data.background_preferences.hide_text;
+        self.data.background_preferences.hide_text = !was;
+        !was
+    }
+
+    fn set_status(&mut self, text: &str) {
+        self.status_message = text.to_string();
     }
 
     fn toggle_stage(&mut self, mode: StageMode) {
@@ -3236,15 +3260,12 @@ impl ProjectorApp {
                 ) {
                     self.toggle_stage(StageMode::Logo);
                 }
-                if ribbon_ui::header_button(
-                    ui,
-                    Icon::HideText,
-                    "Hide text  F3",
-                    false,
-                    self.stage_mode == StageMode::Background,
-                    "Show only the background (F3)",
-                ) {
-                    self.toggle_stage(StageMode::Background);
+                if self.toggle_hide_text(Icon::HideText, "Hide text  F3") {
+                    self.set_status(if self.data.background_preferences.hide_text {
+                        "Hide text: on"
+                    } else {
+                        "Hide text: off"
+                    });
                 }
                 ui.add_space(4.0);
                 if ribbon_ui::header_button(
@@ -5209,7 +5230,7 @@ impl ProjectorApp {
                 pos2(fitted.x as f32, fitted.y as f32),
                 vec2(fitted.width as f32, fitted.height as f32),
             );
-            let slide_text = self.current_slide_text();
+            let slide_text = self.effective_slide_text();
             let painter = ui.painter_at(backdrop);
             let media_transform = self.selected_media_transform();
             let transitioning = paint_slide_canvas(
@@ -5310,38 +5331,32 @@ impl ProjectorApp {
         });
     }
 
-    fn toggle_freeze(&mut self, ctx: &egui::Context) {
+    fn toggle_freeze(&mut self, _ctx: &egui::Context) {
         if self.frozen.take().is_some() {
             self.status_message = "Freeze: off".into();
             self.transition_started = Instant::now();
             return;
         }
-        // Video frames share a live texture, so copy the newest frame into a
-        // frozen texture to hold the exact frame on the projector.
-        let background_texture = if let Some(frame) = self
-            .video_player
-            .as_ref()
-            .and_then(|player| player.latest_frame())
-        {
-            Some(ctx.load_texture(
-                "frozen-projector-video",
-                egui::ColorImage::from_rgba_unmultiplied([VIDEO_WIDTH, VIDEO_HEIGHT], &frame),
-                egui::TextureOptions::LINEAR,
-            ))
-        } else {
-            self.background_texture.clone()
-        };
+        // Hold the slide, layout, stage and media transform on the projector.
+        // A playing video keeps streaming live frames to the projector while
+        // frozen; image backgrounds keep their static texture.
+        let live_video = self.video_player.is_some();
         self.frozen = Some(FrozenFrame {
-            slide_text: self.current_slide_text(),
+            slide_text: self.effective_slide_text(),
             format: self.format.clone(),
             prefs: self.data.background_preferences.clone(),
             stage: self.stage_mode,
-            background_texture,
+            background_texture: self.background_texture.clone(),
             header_logo: self.header_logo.clone(),
             media_transform: self.selected_media_transform(),
+            live_video,
             started: Instant::now(),
         });
-        self.status_message = "Freeze: on (projector held)".into();
+        self.status_message = if live_video {
+            "Freeze: on (projector held, video playing)".into()
+        } else {
+            "Freeze: on (projector held)".into()
+        };
     }
 
     fn has_media_transform_changes(&self) -> bool {
@@ -5536,6 +5551,14 @@ impl ProjectorApp {
                 asset.offset_y = 0.0;
             }
             self.persist_selected_media_transform();
+            // Clearing the selection also drops the background texture and
+            // video player, so editing the background never leaves a stale
+            // frozen preview or a hidden decoder running behind the editor.
+            self.data.background_preferences.selected_background_id = None;
+            self.background_texture = None;
+            self.video_player = None;
+            self.video_path = None;
+            self.video_error = None;
             self.transition_started = Instant::now();
         }
     }
@@ -5693,14 +5716,20 @@ impl ProjectorApp {
                     frozen.prefs.clone(),
                     frozen.format.clone(),
                     frozen.stage,
-                    frozen.background_texture.clone(),
+                    if frozen.live_video {
+                        self.background_texture
+                            .clone()
+                            .or_else(|| frozen.background_texture.clone())
+                    } else {
+                        frozen.background_texture.clone()
+                    },
                     frozen.header_logo.clone(),
                     frozen.media_transform,
                     frozen.started,
                 )
             } else {
                 (
-                    self.current_slide_text(),
+                    self.effective_slide_text(),
                     self.data.background_preferences.clone(),
                     self.format.clone(),
                     self.stage_mode,
@@ -5710,7 +5739,6 @@ impl ProjectorApp {
                     self.transition_started,
                 )
             };
-        let transitioning = ui.ctx().clone();
         egui::CentralPanel::default()
             .frame(Frame::new().fill(Color32::BLACK))
             .show(ui, |ui| {
@@ -5725,7 +5753,7 @@ impl ProjectorApp {
                     rect.min + vec2(fitted.x as f32, fitted.y as f32),
                     vec2(fitted.width as f32, fitted.height as f32),
                 );
-                if paint_slide_canvas(
+                let _ = paint_slide_canvas(
                     &painter,
                     canvas,
                     &text,
@@ -5736,9 +5764,7 @@ impl ProjectorApp {
                     logo.as_ref(),
                     media_transform,
                     transition_started,
-                ) {
-                    transitioning.request_repaint_after(Duration::from_millis(16));
-                }
+                );
             });
         if ui.input(|input| {
             input.key_pressed(egui::Key::Escape) || input.viewport().close_requested()
@@ -5766,7 +5792,7 @@ impl ProjectorApp {
             self.toggle_stage(StageMode::Black);
         }
         if ui.input(|input| input.key_pressed(egui::Key::F3)) {
-            self.toggle_stage(StageMode::Background);
+            self.toggle_hide_text(Icon::HideText, "Hide text  F3");
         }
         if ui.input(|input| input.key_pressed(egui::Key::F4)) {
             self.toggle_stage(StageMode::Logo);
@@ -5818,7 +5844,7 @@ impl ProjectorApp {
             self.toggle_stage(StageMode::Black);
         }
         if keys.1 {
-            self.toggle_stage(StageMode::Background);
+            self.toggle_hide_text(Icon::HideText, "Hide text  F3");
         }
         if keys.2 {
             self.toggle_stage(StageMode::Logo);
@@ -6604,7 +6630,7 @@ const HELP_SECTIONS: &[(&str, &str)] = &[
     ),
     (
         "STAGE AND PROJECTOR",
-        "F2 sends a black screen, F3 shows only the background, F4 shows the logo, and F5 opens or closes the projector window. Press the same stage key again, or change slides, to return to live text. Esc closes the projector window. The snowflake button beside Live slide freezes the projector output while you keep editing in the preview; click it again to resume live output.",
+        "F2 sends a black screen, F3 hides the slide text so only the background shows, F4 shows the logo, and F5 opens or closes the projector window. F3 toggles text hiding on its own: switching backgrounds, videos or slides no longer brings the text back, and the frozen output keeps your hide-text choice. F5 opens or closes the projector window. Esc closes the projector window. The snowflake button beside Live slide freezes the slide, layout, stage and media position/size on the projector while you keep editing in the preview; a playing video keeps playing live on the projector while frozen, and click it again to resume live output.",
     ),
     (
         "BIBLE",
