@@ -33,6 +33,8 @@ pub enum Icon {
     Refresh,
     Star,
     Freeze,
+    ChevronUp,
+    ChevronDown,
 }
 
 pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
@@ -363,6 +365,12 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                     );
                 }
             }
+        }
+        Icon::ChevronUp => {
+            polyline(&[(6.0, 15.0), (12.0, 9.0), (18.0, 15.0)]);
+        }
+        Icon::ChevronDown => {
+            polyline(&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]);
         }
     }
 }

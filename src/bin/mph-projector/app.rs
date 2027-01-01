@@ -228,6 +228,7 @@ pub struct ProjectorApp {
     stage_mode: StageMode,
     projector_on: bool,
     frozen: Option<FrozenFrame>,
+    ribbon_collapsed: bool,
     transition_started: Instant,
     thumbnails: crate::thumbnails::Thumbnails,
     header_logo: Option<TextureHandle>,
@@ -302,16 +303,15 @@ impl ProjectorApp {
     pub fn new(cc: &eframe::CreationContext<'_>, options: StartupOptions) -> Self {
         crate::fonts::install(&cc.egui_ctx);
         theme::install(&cc.egui_ctx);
-        let header_logo =
-            image::load_from_memory(include_bytes!("../../../assets/header-logo.jpg"))
-                .ok()
-                .map(|image| {
-                    let rgba = image.to_rgba8();
-                    let size = [rgba.width() as usize, rgba.height() as usize];
-                    let image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-                    cc.egui_ctx
-                        .load_texture("header-logo", image, egui::TextureOptions::LINEAR)
-                });
+        let header_logo = image::load_from_memory(include_bytes!("../../../assets/f3-logo.jpg"))
+            .ok()
+            .map(|image| {
+                let rgba = image.to_rgba8();
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                let image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                cc.egui_ctx
+                    .load_texture("header-logo", image, egui::TextureOptions::LINEAR)
+            });
 
         let mut paths = StorePaths::from_env();
         if let Some(dir) = options.data_dir {
@@ -377,6 +377,7 @@ impl ProjectorApp {
             stage_mode: StageMode::Slide,
             projector_on: options.open_projector,
             frozen: None,
+            ribbon_collapsed: false,
             transition_started: Instant::now(),
             thumbnails: Default::default(),
             header_logo,
@@ -3278,6 +3279,25 @@ impl ProjectorApp {
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(6.0);
+                if ribbon_ui::header_button(
+                    ui,
+                    if self.ribbon_collapsed {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronUp
+                    },
+                    if self.ribbon_collapsed {
+                        "Expand ribbon"
+                    } else {
+                        "Collapse ribbon"
+                    },
+                    false,
+                    self.ribbon_collapsed,
+                    "Collapse or expand the ribbon (Ctrl+F1)",
+                ) {
+                    self.ribbon_collapsed = !self.ribbon_collapsed;
+                }
+                ui.add_space(4.0);
                 if ribbon_ui::window_button(ui, ribbon_ui::WindowControl::Close) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
@@ -6239,13 +6259,18 @@ impl eframe::App for ProjectorApp {
             }
         }
 
+        if ui.input(|input| input.modifiers.ctrl && input.key_pressed(egui::Key::F1)) {
+            self.ribbon_collapsed = !self.ribbon_collapsed;
+        }
         egui::Panel::top("header")
             .exact_size(40.0)
             .frame(Frame::new().fill(theme::HEADER_BG))
             .show(ui, |ui| self.show_header(ui));
-        egui::Panel::top("ribbon")
-            .frame(Frame::new().fill(theme::SURFACE))
-            .show(ui, |ui| self.show_ribbon(ui));
+        if !self.ribbon_collapsed {
+            egui::Panel::top("ribbon")
+                .frame(Frame::new().fill(theme::SURFACE))
+                .show(ui, |ui| self.show_ribbon(ui));
+        }
         egui::Panel::bottom("status")
             .exact_size(24.0)
             .frame(Frame::new().fill(theme::STATUS_BG))
@@ -6956,7 +6981,7 @@ const HELP_SECTIONS: &[(&str, &str)] = &[
     ),
     (
         "STAGE AND PROJECTOR",
-        "F2 sends a black screen, F3 hides the slide text so only the background shows, F4 shows the logo, and F5 opens or closes the projector window. F3 toggles text hiding on its own: switching backgrounds, videos or slides no longer brings the text back, and the frozen output keeps your hide-text choice. F5 opens or closes the projector window. Esc closes the projector window. The snowflake button beside Live slide freezes the slide, layout, stage and media position/size on the projector while you keep editing in the preview; a playing video keeps playing live on the projector while frozen, and click it again to resume live output.",
+        "Use the chevron button in the header or Ctrl+F1 to collapse or expand the ribbon. F2 sends a black screen, F3 hides the slide text so only the background shows, F4 shows the logo, and F5 opens or closes the projector window. F3 toggles text hiding on its own: switching backgrounds, videos or slides no longer brings the text back, and the frozen output keeps your hide-text choice. F5 opens or closes the projector window. Esc closes the projector window. The snowflake button beside Live slide freezes the slide, layout, stage and media position/size on the projector while you keep editing in the preview; a playing video keeps playing live on the projector while frozen, and click it again to resume live output.",
     ),
     (
         "BIBLE",

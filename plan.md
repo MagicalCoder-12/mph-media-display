@@ -15,6 +15,9 @@
 ## Not yet released
 - Version in `Cargo.toml` is `1.0.8`; user asked **not to publish 1.0.8 yet** until remaining features are included.
 
+- **New F3 logo** `assets/f3-logo.jpg` (from `E:\2026logo\New_logo.jpeg`), used for the header logo and F3 logo screen.
+- **Collapse headers/ribbon:** chevron button at the right of the title bar and `Ctrl+F1` toggle the ribbon panel.
+
 ## Optional polish / remaining QA
 - Verify drag selection on a touchpad/touch screen and when scrolling a long chapter.
 - Check the Bible workspace at narrower window widths (below ~1100 px).
